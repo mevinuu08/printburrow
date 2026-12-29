@@ -1,0 +1,347 @@
+package phoneprint.job
+
+import phoneprint.device.PortStatus
+import phoneprint.device.PrinterGoneException
+import phoneprint.device.PrinterLink
+import phoneprint.driver.PrintSetup
+import phoneprint.raster.DocumentException
+import phoneprint.raster.FittedPage
+import phoneprint.raster.Limits
+import phoneprint.raster.Page
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
+
+/** The numbers are the ones IPP uses. */
+enum class JobState(val code: Int, val finished: Boolean) {
+    WAITING(3, false), HELD(4, false), PRINTING(5, false), STOPPED(6, false), CANCELLED(7, true), FAILED(8, true), DONE(9, true)
+}
+
+data class JobOptions(
+    val copies: Int = 1,
+    val colour: Boolean = true,
+    val duplex: Boolean = false,
+    val duplexShortEdge: Boolean = false,
+    val fill: Boolean = false,
+    val pages: List<IntRange> = emptyList(),
+)
+
+class Job(val id: Int, val name: String, val user: String, val client: String, val options: JobOptions) {
+    val created = System.currentTimeMillis()
+    @Volatile var state = JobState.WAITING; internal set
+    /** Why it failed, or what it is waiting for, in words for people. */
+    @Volatile var message = ""; internal set
+    @Volatile var pagesDone = 0; internal set
+    @Volatile var started = 0L; internal set
+    @Volatile var finished = 0L; internal set
+    @Volatile var bytes = 0L; internal set
+    @Volatile var format: Format? = null; internal set
+    /** Create-Job was used and the document has not come yet. */
+    @Volatile var incoming = false; internal set
+    @Volatile internal var cancelledAt = 0L
+    internal var file: File? = null
+    val cancelled get() = cancelledAt != 0L
+}
+
+/** A printer that is plugged in, and how to print on it given a job's wishes. Null means it cannot be used. */
+class Connected(val link: PrinterLink, val setup: (JobOptions) -> PrintSetup?)
+
+class RefusedException(val busy: Boolean, message: String) : IOException(message)
+
+/**
+ * Keeps jobs and prints them one at a time. Documents are files in [spool] and are deleted as soon as the
+ * job ends. The list of recent jobs is only in memory.
+ */
+class PrintQueue(
+    private val spool: File,
+    private val renderer: Renderer,
+    private val maxBytes: () -> Long,
+    private val onChange: () -> Unit = {},
+    private val log: (String) -> Unit = {},
+) {
+    private val lock = Object()
+    private val jobs = ArrayList<Job>()
+    private var nextId = 1
+    private var printer: Connected? = null
+    private var running = true
+    @Volatile var status: PortStatus? = null; private set
+    @Volatile var paused = false
+        set(value) { field = value; synchronized(lock) { lock.notifyAll() }; onChange() }
+
+    init {
+        // Anything left over is from a crash or a dead battery.
+        spool.deleteRecursively()
+        spool.mkdirs()
+        Thread(::printLoop, "print").apply { isDaemon = true }.start()
+        Thread(::watchLoop, "printer-status").apply { isDaemon = true }.start()
+    }
+
+    fun close() {
+        synchronized(lock) {
+            running = false
+            jobs.filter { !it.state.finished }.forEach { it.cancelledAt = 1 }
+            lock.notifyAll()
+        }
+        spool.listFiles()?.forEach { it.delete() }
+    }
+
+    fun list(): List<Job> = synchronized(lock) { jobs.toList() }
+    fun find(id: Int): Job? = synchronized(lock) { jobs.firstOrNull { it.id == id } }
+    val current: Job? get() = list().firstOrNull { it.state == JobState.PRINTING || it.state == JobState.STOPPED }
+
+    fun connect(p: Connected?) {
+        synchronized(lock) { printer = p; status = null; lock.notifyAll() }
+        onChange()
+    }
+
+    /** Makes a job without a document yet. */
+    fun create(name: String, user: String, client: String, options: JobOptions, held: Boolean): Job {
+        val job = synchronized(lock) {
+            forgetOld()
+            val open = jobs.filter { !it.state.finished }
+            if (open.size >= MAX_OPEN) throw RefusedException(true, "Too many documents are waiting")
+            if (open.count { it.client == client } >= MAX_OPEN_PER_CLIENT) throw RefusedException(true, "Too many documents are waiting from this device")
+            Job(nextId++, clean(name, "Document"), clean(user, "Someone"), client, options).also {
+                it.incoming = true
+                if (held) { it.state = JobState.HELD; it.message = "Waiting for your OK on the phone" }
+                jobs += it
+            }
+        }
+        onChange()
+        return job
+    }
+
+    /** Stores the document. When this returns the job can print by itself. */
+    fun receive(job: Job, input: InputStream) {
+        val file = File(spool, UUID.randomUUID().toString())
+        try {
+            synchronized(lock) {
+                if (!job.incoming || job.file != null) throw RefusedException(false, "This job already has its document")
+                job.file = file
+            }
+            job.bytes = copyLimited(input, file, maxBytes())
+            if (job.bytes == 0L) throw DocumentException("The document is empty")
+            val head = ByteArray(1024)
+            val n = file.inputStream().use { it.read(head) }
+            job.format = Format.sniff(head, n) ?: throw DocumentException("This kind of document is not supported")
+        } catch (e: IOException) {
+            if (e !is RefusedException) finish(job, JobState.FAILED, e.message ?: "The document did not arrive")
+            file.delete()
+            throw e
+        } catch (e: RuntimeException) {
+            finish(job, JobState.FAILED, "The document could not be read")
+            file.delete()
+            throw IOException(e)
+        }
+        synchronized(lock) {
+            job.incoming = false
+            if (job.state.finished) { file.delete(); job.file = null }
+            lock.notifyAll()
+        }
+        onChange()
+    }
+
+    /** Lets held jobs from this device print. */
+    fun release(client: String) {
+        synchronized(lock) {
+            jobs.filter { it.client == client && it.state == JobState.HELD }.forEach { it.state = JobState.WAITING; it.message = "" }
+            lock.notifyAll()
+        }
+        onChange()
+    }
+
+    /** False when it was already finished. */
+    fun cancel(job: Job, by: String = "Cancelled"): Boolean {
+        synchronized(lock) {
+            if (job.state.finished) return false
+            job.cancelledAt = System.nanoTime().let { if (it == 0L) 1 else it }
+            // A job that is being printed is ended by the printing thread, which must first leave the printer in order.
+            if (job.state != JobState.PRINTING && job.state != JobState.STOPPED) finish(job, JobState.CANCELLED, by) else job.message = "Stopping"
+            lock.notifyAll()
+        }
+        onChange()
+        return true
+    }
+
+    private fun finish(job: Job, state: JobState, message: String) {
+        synchronized(lock) {
+            if (job.state.finished) return
+            job.state = state
+            job.message = message
+            job.finished = System.currentTimeMillis()
+            job.incoming = false
+            job.file?.delete()
+            job.file = null
+        }
+        onChange()
+    }
+
+    private fun forgetOld() {
+        val done = jobs.filter { it.state.finished }
+        val old = System.currentTimeMillis() - KEEP_MS
+        jobs.removeAll(done.filterIndexed { i, j -> i < done.size - KEEP || j.finished < old }.toSet())
+    }
+
+    private fun printLoop() {
+        while (true) {
+            var job: Job? = null
+            var target: Connected? = null
+            synchronized(lock) {
+                while (running) {
+                    target = printer
+                    job = if (target == null || paused) null else jobs.firstOrNull { it.state == JobState.WAITING && !it.incoming }
+                    if (job != null) break
+                    lock.wait(5_000)
+                    expire()
+                }
+                if (!running) return
+                job!!.state = JobState.PRINTING
+                job!!.started = System.currentTimeMillis()
+            }
+            onChange()
+            val j = job!!
+            try {
+                print(j, target!!)
+                finish(j, if (j.cancelled) JobState.CANCELLED else JobState.DONE, if (j.cancelled) "Cancelled" else "")
+            } catch (e: PrinterGoneException) {
+                // Not started again by itself: pages that are already out would print twice.
+                finish(j, if (j.cancelled) JobState.CANCELLED else JobState.FAILED, "The printer was unplugged while printing. Please print it again.")
+                synchronized(lock) { if (printer === target) printer = null }
+                onChange()
+            } catch (e: DocumentException) {
+                finish(j, JobState.FAILED, e.message ?: "The document could not be read")
+            } catch (e: IOException) {
+                log("job ${j.id}: $e")
+                finish(j, JobState.FAILED, "The printer stopped answering")
+            } catch (e: OutOfMemoryError) {
+                finish(j, JobState.FAILED, "The page is too complex for this phone")
+            } catch (e: RuntimeException) {
+                log("job ${j.id}: $e")
+                finish(j, JobState.FAILED, "The document could not be printed")
+            }
+        }
+    }
+
+    /** Jobs that wait forever, for a document or for permission, are dropped. */
+    private fun expire() {
+        val now = System.currentTimeMillis()
+        jobs.filter { !it.state.finished && it.file == null && it.incoming && now - it.created > 5 * 60_000 }.forEach { finish(it, JobState.FAILED, "The document did not arrive") }
+        jobs.filter { it.state == JobState.HELD && now - it.created > 30 * 60_000 }.forEach { finish(it, JobState.CANCELLED, "Nobody allowed it in time") }
+        jobs.filter { it.state == JobState.WAITING && !it.incoming && now - it.created > 12 * 3600_000L }.forEach { finish(it, JobState.CANCELLED, "The printer was not connected for too long") }
+    }
+
+    private fun print(job: Job, printer: Connected) {
+        val setup = printer.setup(job.options) ?: throw DocumentException("This printer is not supported")
+        val driver = setup.language.driver
+        val media = driver.media(setup)
+        val target = RenderTarget(media, setup.colour, job.options.fill, job.options.pages)
+        val out = LinkStream(job, printer.link)
+        var started = false
+        try {
+            repeat(job.options.copies) {
+                if (job.cancelled) return
+                openDocument(job.file ?: return, job.format!!, target, renderer).use { doc ->
+                    var number = 0
+                    while (!job.cancelled) {
+                        val page = doc.next() ?: break
+                        // Nothing is sent before the first page is known to be readable.
+                        if (number == 0) { driver.begin(out, setup); started = true }
+                        number++
+                        if (number > Limits.MAX_PAGES) throw DocumentException("The document has more than ${Limits.MAX_PAGES} pages")
+                        val fitted = FittedPage(page, media, setup.colour, job.options.fill && job.format != Format.PDF)
+                        val guarded = Guarded(fitted, job)
+                        driver.page(out, setup, media, guarded, number)
+                        guarded.broken?.let { throw it }
+                        if (!job.cancelled) { job.pagesDone++; onChange() }
+                    }
+                    if (number == 0 && !job.cancelled) throw DocumentException("The document has no pages")
+                    if (started) { driver.end(out, setup); out.flush() }
+                    started = false
+                }
+            }
+        } catch (e: DocumentException) {
+            if (started) try { driver.end(out, setup); out.flush() } catch (_: IOException) { }
+            throw e
+        } finally {
+            if (out.incomplete) printer.link.reset()
+        }
+    }
+
+    /**
+     * After a cancel, or an error half way down a page, the rest of the page is white. The printer always gets
+     * a complete page, so it cannot take the next job for the rest of a picture.
+     */
+    private class Guarded(private val page: Page, private val job: Job) : Page(page.width, page.height, page.dpiX, page.dpiY, page.channels) {
+        var broken: DocumentException? = null; private set
+        override fun read(row: ByteArray) {
+            if (!job.cancelled && broken == null) try { page.read(row) } catch (e: DocumentException) { broken = e }
+            if (job.cancelled || broken != null) row.fill(-1)
+        }
+    }
+
+    private inner class LinkStream(private val job: Job, private val link: PrinterLink) : OutputStream() {
+        private val buffer = ByteArray(64 * 1024)
+        private var used = 0
+        var incomplete = false; private set
+
+        /** A cancelled job gets a few seconds to end the page properly. A printer without paper may never take it. */
+        private val giveUp = { job.cancelled && System.nanoTime() - job.cancelledAt > GRACE_NS }
+
+        override fun write(b: Int) { if (used == buffer.size) flush(); buffer[used++] = b.toByte() }
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            var at = off; var left = len
+            while (left > 0) {
+                if (used == buffer.size) flush()
+                val n = minOf(left, buffer.size - used)
+                System.arraycopy(b, at, buffer, used, n)
+                used += n; at += n; left -= n
+            }
+        }
+        override fun flush() {
+            if (used == 0 || incomplete) { used = 0; return }
+            link.write(buffer, used, giveUp)
+            used = 0
+            if (giveUp()) incomplete = true
+        }
+    }
+
+    /** Asks the printer how it is, more often while printing. */
+    private fun watchLoop() {
+        while (running) {
+            Thread.sleep(if (current != null) 1_500 else 4_000)
+            val p = printer ?: continue
+            val s = try { p.link.status() } catch (e: Exception) { null }
+            val changed = s != status
+            synchronized(lock) {
+                if (printer !== p) return@synchronized
+                status = s
+                current?.let {
+                    if (it.cancelled) return@let
+                    val bad = s != null && !s.ok
+                    it.state = if (bad) JobState.STOPPED else JobState.PRINTING
+                    it.message = if (bad) describe(s!!) else ""
+                }
+            }
+            if (changed) onChange()
+        }
+    }
+
+    companion object {
+        const val MAX_OPEN = 30
+        const val MAX_OPEN_PER_CLIENT = 10
+        private const val KEEP = 20
+        private const val KEEP_MS = 24 * 3600_000L
+        private const val GRACE_NS = 4_000_000_000L
+
+        fun describe(s: PortStatus) = when {
+            s.paperOut -> "The printer is out of paper"
+            s.error -> "The printer reports a problem. Check for a paper jam, an open cover or low toner."
+            !s.online -> "The printer is offline. Press its online or resume button."
+            else -> ""
+        }
+
+        private fun clean(s: String, instead: String) = s.filter { !it.isISOControl() }.trim().take(120).ifEmpty { instead }
+    }
+}

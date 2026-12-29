@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{NAME}}</title>
+<link rel="icon" href="/icon-48.png">
+<style>
+body{margin:0;background:#fbf6ea;color:#3b3225;font:18px/1.5 Georgia,"Times New Roman",serif}
+main{max-width:34em;margin:0 auto;padding:2em 1.2em 4em}
+h1{font-size:1.9em;line-height:1.15;margin:0 0 .2em;font-weight:normal;color:#2f5233}
+.state{display:inline-block;margin:.4em 0 1.6em;padding:.35em 1.1em;border-radius:1.6em 1.2em 1.7em 1.1em;background:#dfe9cf;color:#2f5233}
+.state.bad{background:#f6dccd;color:#7a3417}
+.leaf{padding:1.5em;margin:0 0 1.4em;background:#f1e8d3;border-radius:2.4em 1.6em 2.8em 1.4em}
+label{display:block;margin:0 0 .35em}
+input[type=file]{font:inherit;max-width:100%;padding:1em;box-sizing:border-box;width:100%;border:2px dashed #a9b98c;border-radius:1.6em 1.2em 1.8em 1.1em;background:#fbf6ea}
+.row{margin:1em 0 0}.row label{display:inline-block;margin:0 1.2em .5em 0}
+input[type=number]{font:inherit;width:3.4em;padding:.3em .5em;border:1px solid #a9b98c;border-radius:.8em;background:#fbf6ea;color:inherit}
+input[type=checkbox]{width:1.1em;height:1.1em;vertical-align:-.15em;accent-color:#4a7344}
+button{font:inherit;cursor:pointer;margin-top:1em;padding:.7em 2em;min-height:48px;border:0;color:#fff;background:#4a7344;border-radius:1.8em 1.4em 2em 1.3em}
+button:hover{background:#2f5233}button:disabled{background:#77806c;cursor:default}
+button.small{margin:0;padding:.3em 1em;min-height:0;background:#9a4d2c;font-size:.9em}
+:focus{outline:3px solid #c4704b;outline-offset:2px}
+progress{width:100%;height:1em;margin-top:1em;accent-color:#4a7344}
+ul{list-style:none;margin:0;padding:0}li{padding:.6em 0;border-top:1px solid #dccfb2}li:first-child{border:0}
+.quiet{color:#6b5f4a;font-size:.92em}h2{font-size:1.15em;font-weight:normal;color:#2f5233;margin:0 0 .6em}
+code{font-size:.92em;word-break:break-all}
+</style>
+</head>
+<body>
+<main>
+<h1>{{NAME}}</h1>
+<p id="state" class="state{{BAD}}" role="status">{{STATE}}</p>
+{{FORM}}
+<section class="leaf">
+<h2>Print from any app</h2>
+<p>iPhone, iPad, Mac, Android, Chromebook and Linux: open the print window and choose <b>{{NAME}}</b>. There is nothing to install.</p>
+<p>Windows: Settings, Printers, Add device. If it is not in the list, choose "Add manually", "Select a shared printer by name", and type:<br><code>http://{{HOST}}/ipp/print</code></p>
+</section>
+<p class="quiet">Documents go from your device to the phone and then to the printer. They are deleted after printing.</p>
+</main>
+{{SCRIPT}}
+</body>
+</html>

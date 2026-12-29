@@ -1,0 +1,18 @@
+<section class="leaf">
+<form id="form">
+<label for="file">Print a PDF or a photo from here</label>
+<input type="file" id="file" accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png">
+<div class="row">
+<label>Copies <input type="number" id="copies" value="1" min="1" max="99"></label>
+{{OPTIONS}}
+</div>
+<button id="send">Print</button>
+<progress id="bar" max="100" value="0" hidden aria-label="Sending"></progress>
+<p id="note" role="status"></p>
+</form>
+<noscript>Printing from this page needs JavaScript. Your device's own print window works without it.</noscript>
+</section>
+<section class="leaf" id="jobsbox" hidden>
+<h2>Your documents</h2>
+<ul id="jobs"></ul>
+</section>
