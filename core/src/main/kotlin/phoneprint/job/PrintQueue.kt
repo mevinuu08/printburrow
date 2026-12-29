@@ -356,14 +356,17 @@ class PrintQueue(
             if (current == null && ++idle % 5 != 0) continue
             val p = printer ?: continue
             val s = try { p.link.status() } catch (e: Exception) { null }
-            val changed = s != status
+            var changed = s != status
             synchronized(lock) {
                 if (printer !== p) return@synchronized
                 status = s
                 current?.let {
                     if (it.cancelled) return@let
                     val bad = s != null && !s.ok
-                    it.state = if (bad) JobState.STOPPED else JobState.PRINTING
+                    val now = if (bad) JobState.STOPPED else JobState.PRINTING
+                    // Also when the paper was gone before the job came: the status is the same then, but the job is not.
+                    if (it.state != now) changed = true
+                    it.state = now
                     it.message = if (bad) describe(s!!) else ""
                 }
             }

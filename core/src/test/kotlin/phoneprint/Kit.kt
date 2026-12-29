@@ -68,13 +68,19 @@ object FakeRenderer : Renderer {
 
 /** The whole server on this computer's own address. */
 class Rig(config: (ServerConfig) -> ServerConfig = { it }, val link: FakeLink? = FakeLink()) : Closeable {
+    /** What a screen would show: the job states as they were when the server last said that something changed. */
+    @Volatile var shown: List<phoneprint.job.JobState> = emptyList()
     val asked = java.util.concurrent.LinkedBlockingQueue<String>()
     val spool: File = Files.createTempDirectory("spool").toFile()
     val server = PrintServer(File(spool, "s"), FakeRenderer, config(ServerConfig("Test Printer", "0f6a2c1e-7a54-4b7e-9d3c-5d1f0c2b8a01", port = 0)), "test-host", object : PrintServer.Events {
         override fun askPermission(client: String, user: String) { asked += user }
+        @Suppress("UNNECESSARY_SAFE_CALL")
+        override fun changed() { screen?.invoke() }
     })
+    @Volatile private var screen: (() -> Unit)? = null
     val url: String
     init {
+        screen = { shown = server.queue.list().map { it.state } }
         link?.let { server.connect(it) }
         val lo = NetworkInterface.getByName("lo") ?: NetworkInterface.getNetworkInterfaces().toList().first { it.isLoopback }
         server.goOnline(listOf(Link(lo, lo.inetAddresses.toList())))

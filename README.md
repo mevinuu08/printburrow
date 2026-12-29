@@ -82,6 +82,8 @@ HP once: the app shows you where, and remembers it.
 
 - **Anyone on your Wi-Fi can print**, as with most network printers. In a shared house or a shop, switch on
   **Ask me about new devices** in Settings: the first document of each new device then waits until you allow it.
+  A device is known only by its network address, and one that has not printed for a month is asked about again. So this keeps out
+  the neighbours and mistakes, not a skilled attacker on your own Wi-Fi.
 - The app only answers devices on its own network, never the internet, and it never contacts anything by itself.
 - Documents are deleted as soon as they are printed, cancelled or refused, and when the app starts again.
 - On their way over your Wi-Fi, documents are **not encrypted**. Use a Wi-Fi you trust.

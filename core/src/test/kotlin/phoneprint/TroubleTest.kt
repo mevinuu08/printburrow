@@ -57,6 +57,16 @@ class TroubleTest {
         assertEquals(1, readPcl(r.link.bytes).size)
     }
 
+    @Test fun theScreenHearsThatPaperWasAlreadyGone() = Rig().use { r ->
+        r.link!!.paper = false
+        r.await("the empty tray to be noticed") { r.server.queue.status?.paperOut == true }
+        r.print(page())
+        r.await("the screen to know") { r.shown == listOf(JobState.STOPPED) }
+        r.link.paper = true
+        r.finished()
+        r.await("the screen to know the end") { r.shown == listOf(JobState.DONE) }
+    }
+
     @Test fun unpluggedHalfWay() = Rig(link = FakeLink().apply { unplugAt = 100_000 }).use { r ->
         r.print(page())
         val job = r.finished()

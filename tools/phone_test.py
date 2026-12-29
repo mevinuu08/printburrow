@@ -30,13 +30,13 @@ def sh(c, t=60):
 def shot(name): open(f"{OUT}/{name}.png", "wb").write(subprocess.run(["adb", "-s", SERIAL, "exec-out", "screencap", "-p"], capture_output=True).stdout)
 def nodes():
     shell("uiautomator dump /sdcard/u.xml >/dev/null 2>&1"); return re.findall(r"<node [^>]*>", shell("cat /sdcard/u.xml"))
-def tap(*words, wait=6, scroll=False):
+def tap(*words, wait=6, scroll=False, last=False):
     end = time.time() + wait + (10 if scroll else 0); first = True
     while time.time() < end:
         if scroll and not first:
             w, h = map(int, re.findall(r"(\d+)x(\d+)", shell("wm size"))[-1]); shell(f"input swipe {w // 2} {h * 7 // 10} {w // 2} {h * 4 // 10} 400"); time.sleep(0.4)
         first = False
-        for n in nodes():
+        for n in reversed(nodes()) if last else nodes():
             for a in ("text", "content-desc"):
                 m = re.search(rf' {a}="([^"]*)"', n)
                 if m and any(m[1] == w or w.endswith("*") and m[1].startswith(w[:-1]) for w in words):
@@ -152,7 +152,7 @@ def run_extra(usb):
     shell(f"am start -n {PKG}/app.printburrow.MainActivity"); time.sleep(1)
     adb("push", HERE + "/documents/document-a4.pdf", "/sdcard/Download/letter-to-print.pdf"); shell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/letter-to-print.pdf")
     tap("Print a file", scroll=True); time.sleep(1.5); picked = tap("letter-to-print.pdf", wait=4) or tap("Show roots") and tap("Downloads", "Download") and tap("letter-to-print.pdf")
-    time.sleep(1); shot("2-print-here"); usb.mark(); report("a file chosen on the phone", picked and tap("Print"))
+    time.sleep(1); shot("2-print-here"); usb.mark(); report("a file chosen on the phone", picked and tap("Print", last=True))  # The heading says "Print" too.
     # Other devices do not get to see this document, so wait until the printer has been quiet for a while.
     until("something for the printer", lambda: not usb.printed_nothing(), 30); size = -1
     while size != len(usb.data()): size = len(usb.data()); time.sleep(4)
@@ -179,6 +179,8 @@ def run(usb):
 
     usb.say("paper off"); i = cups("pwg"); s = until("paper message", lambda: "paper" in job(i)["state"] and job(i)["state"])
     time.sleep(0.6); shot("4-no-paper"); report("says it is out of paper", True, s)
+    # In capitals or not, the words must be on the screen itself.
+    seen = until("words on the screen", lambda: next((m for n in nodes() for m in re.findall(r' text="([^"]*)"', n) if "out of paper" in m.lower()), None), 8); report("the screen says so too", True, seen)
     usb.mark(); usb.say("paper on"); s = done(i); report("goes on when paper is back", s == "Printed, 4 pages", s)
 
     usb.say("slow 60000"); i = cups("pwg"); until("printing", lambda: job(i)["state"].startswith("Printing")); time.sleep(1); shot("5-printing")
