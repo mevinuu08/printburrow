@@ -36,7 +36,7 @@ class Responder(
     private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "mdns-timer").apply { isDaemon = true } }
     private val random = Random()
     private var sockets = listOf<Socket>()
-    @Volatile private var name = wantedName
+    @Volatile private var name = label(wantedName)
     @Volatile private var host = hostLabel
     @Volatile private var conflict = false
     @Volatile private var announced = false
@@ -109,7 +109,7 @@ class Responder(
         if (conflict) {
             conflict = false
             attempt++
-            name = "$wantedName ($attempt)"
+            name = label(wantedName, " ($attempt)")
             host = "$hostLabel-$attempt"
             return later(if (attempt > 10) 5000 else 250) { probe(0) }
         }
@@ -213,5 +213,14 @@ class Responder(
         return a.size < b.size
     }
 
-    companion object { private const val PORT = 5353 }
+    companion object {
+        private const val PORT = 5353
+
+        /** A name may take 63 bytes. Longer ones are cut between letters. */
+        internal fun label(name: String, end: String = ""): String {
+            var s = name.trim().ifEmpty { "Printer" }
+            while ((s + end).toByteArray().size > 63) s = s.dropLast(if (s.length > 1 && s[s.length - 2].isHighSurrogate()) 2 else 1)
+            return s.trimEnd() + end
+        }
+    }
 }

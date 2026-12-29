@@ -309,8 +309,10 @@ class PrintQueue(
 
     /** Asks the printer how it is, more often while printing. */
     private fun watchLoop() {
+        var idle = 0
         while (running) {
-            Thread.sleep(if (current != null) 1_500 else 4_000)
+            Thread.sleep(800)
+            if (current == null && ++idle % 5 != 0) continue
             val p = printer ?: continue
             val s = try { p.link.status() } catch (e: Exception) { null }
             val changed = s != status

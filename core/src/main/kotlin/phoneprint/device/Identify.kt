@@ -63,6 +63,9 @@ object Identify {
     private fun brother(c: String) = c == "HBP" || c == "XL2HB"
     private fun receipt(c: String) = c.startsWith("ESC/POS") || c.startsWith("ESCPOS") || c == "EPSON-ESC/POS"
 
+    /** Not page languages: ways to talk about jobs, ink levels and the like. */
+    private val chatter = setOf("PJL", "EJL", "PML", "MLC", "NPAP", "BDC", "D4", "D4PX", "DYN", "DW-PCL", "DW-", "BIDI-ECP", "ECP18", "NA", "NONE", "AUTOMATIC", "HTTP", "MIME", "SCL")
+
     fun check(id: DeviceId): Verdict {
         val cmds = id.commands
         val name = id.name.ifEmpty { "This printer" }
@@ -82,7 +85,7 @@ object Identify {
         val known = private.firstOrNull { (code, _) -> cmds.any { it.startsWith(code) } }
         return when {
             known != null -> Verdict(Support.NO, emptyList(), "$name only understands ${known.second}. This app cannot speak it, so nothing will be sent to the printer.", pjl)
-            cmds.isNotEmpty() -> Verdict(Support.NO, emptyList(), "$name uses a language this app does not know (${cmds.joinToString(", ").take(60)}). Nothing will be sent to the printer.", pjl)
+            cmds.any { it !in chatter } -> Verdict(Support.NO, emptyList(), "$name uses a language this app does not know (${cmds.joinToString(", ").take(60)}). Nothing will be sent to the printer.", pjl)
             else -> Verdict(Support.UNKNOWN, emptyList(), "$name does not say which language it understands. If its manual or box mentions PCL, PostScript or ESC/POS, choose that below and print the test page.")
         }
     }
