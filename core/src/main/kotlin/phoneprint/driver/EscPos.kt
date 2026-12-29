@@ -19,7 +19,7 @@ object EscPos : Driver {
 
     override fun begin(out: OutputStream, setup: PrintSetup) = out.ascii("\u001b@")
 
-    override fun page(out: OutputStream, setup: PrintSetup, media: Media, page: Page, number: Int) {
+    override fun page(out: OutputStream, setup: PrintSetup, media: Media, page: Page, number: Int, left: Int) {
         val across = setup.headDots / 8
         val grey = ByteArray(page.width)
         val bits = ByteArray((page.width + 7) / 8)

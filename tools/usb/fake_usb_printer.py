@@ -4,15 +4,20 @@
 It uses the kernel's own USB/IP virtual port, so it needs root and "modprobe vhci-hcd", but no network.
 What the printer is sent is written to OUT/usb-N.bin, one file for every time it is plugged in.
 
-  sudo python3 fake_usb_printer.py OUT ["MFG:..;MDL:..;CMD:..;"]
+  sudo python3 fake_usb_printer.py OUT ["MFG:..;MDL:..;CMD:..;"] [--asleep] [--disc]
+
+--asleep: like an HP LaserJet 1020, it needs a start-up file first (goes to OUT/usb-N-start.bin).
+--disc: like an HP LaserJet P1102, it pretends to be a disc until told to stop.
 
 Commands on standard input: paper off | paper on | unplug | plug | slow BYTES_PER_SECOND | stall | status | quit
 """
 import os, select, socket, struct, sys, threading, time
 
 VHCI = "/sys/devices/platform/vhci_hcd.0"
-OUT = sys.argv[1]
-ID = sys.argv[2] if len(sys.argv) > 2 else "MFG:Simulated;MDL:LaserPrinter 4;CMD:PJL,PCL,PCLXL,POSTSCRIPT;CLS:PRINTER;"
+ASLEEP = "--asleep" in sys.argv; DISC = "--disc" in sys.argv
+words = [a for a in sys.argv[1:] if not a.startswith("--")]
+OUT = words[0]
+ID = words[1] if len(words) > 1 else "MFG:Simulated;MDL:LaserPrinter 4;CMD:PJL,PCL,PCLXL,POSTSCRIPT;CLS:PRINTER;"
 FIELD = dict(p.split(":", 1) for p in ID.split(";") if ":" in p)
 
 def text(s):
@@ -21,13 +26,17 @@ def text(s):
 DEVICE = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0, 0, 0, 64, 0x1209, 0x0001, 0x100, 1, 2, 3, 1)
 FACE = bytes([9, 4, 0, 0, 2, 7, 1, 2, 0]) + struct.pack("<BBBBHB", 7, 5, 0x01, 2, 512, 0) + struct.pack("<BBBBHB", 7, 5, 0x82, 2, 512, 0)
 CONFIG = struct.pack("<BBHBBBBB", 9, 2, 9 + len(FACE), 1, 1, 0, 0xC0, 0) + FACE
+# As a disc: HP's numbers and a storage interface.
+DISC_DEVICE = DEVICE[:8] + struct.pack("<HH", 0x03F0, 0x002A) + DEVICE[12:]
+DISC_CONFIG = CONFIG[:9] + bytes([9, 4, 0, 0, 2, 8, 6, 0x50, 0]) + CONFIG[18:]
 STRINGS = {0: bytes([4, 3, 9, 4]), 1: text(FIELD.get("MFG", "Maker")), 2: text(FIELD.get("MDL", "Printer")), 3: text("FAKE0001")}
 
 class Printer:
-    def __init__(self, n):
+    def __init__(self, n, disc=False):
+        self.n, self.disc, self.asleep = n, disc, ASLEEP
         self.paper, self.speed, self.stall, self.got, self.resets = True, 0, 0, 0, 0
         self.lock, self.waiting, self.live = threading.Lock(), [], True
-        self.file = open(f"{OUT}/usb-{n}.bin", "wb")
+        self.file = open(f"{OUT}/usb-{n}{'-disc' if disc else '-start' if ASLEEP else ''}.bin", "wb")
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock, self.port = ours, None
         for line in open(VHCI + "/status").read().splitlines()[1:]:
@@ -53,13 +62,13 @@ class Printer:
     def control(self, setup, length):
         kind, req, value, index, want = struct.unpack("<BBHHH", setup)
         if kind == 0x80 and req == 6:
-            d = {1: DEVICE, 2: CONFIG, 3: STRINGS.get(value & 255)}.get(value >> 8)
+            d = {1: DISC_DEVICE if self.disc else DEVICE, 2: DISC_CONFIG if self.disc else CONFIG, 3: STRINGS.get(value & 255)}.get(value >> 8)
             return d[:want] if d else None
         if kind == 0x80 and req == 0: return b"\1\0"
         if kind == 0x80 and req == 8: return b"\1"
         if kind == 0x81 and req == 10: return b"\0"
         if kind in (0, 1, 2) : return b""
-        if kind == 0xA1 and req == 0: b = ID.encode(); return (struct.pack(">H", len(b) + 2) + b)[:want]
+        if kind == 0xA1 and req == 0: b = (ID + ("" if self.asleep or not ASLEEP else "FWVER:20050309;")).encode(); return (struct.pack(">H", len(b) + 2) + b)[:want]
         if kind == 0xA1 and req == 1: return bytes([0x18 if self.paper else 0x30])
         if kind in (0x21, 0x23) and req == 2: self.resets += 1; print("RESET", flush=True); return b""
         return None
@@ -92,8 +101,17 @@ class Printer:
                 seq, data = self.waiting.pop(0)
             if self.stall: self.stall -= 1; self.answer(seq, status=-32, length=0); continue
             self.file.write(data); self.file.flush(); self.got += len(data)
+            if self.disc and data[:4] == b"USBC" and data[15] == 0xD0:
+                self.answer(seq, length=len(data)); threading.Thread(target=become_printer, daemon=True).start(); return
+            if self.asleep and self.file.tell() == len(data) and not data.startswith((b"\xbe\xefAB", b"\x1b%-12345X@PJL ENTER LANGUAGE=ACL")): print("PRINTED WITHOUT ITS FILE", flush=True)
+            elif self.asleep:
+                self.asleep = "soon"; self.last = time.time(); threading.Thread(target=self.wake, daemon=True).start() if not hasattr(self, "waking") else None; self.waking = True
             if self.speed: time.sleep(len(data) / self.speed)
             self.answer(seq, length=len(data))
+
+    def wake(self):
+        while time.time() - self.last < 2: time.sleep(0.1)
+        self.file.close(); self.file = open(f"{OUT}/usb-{self.n}.bin", "wb"); self.asleep = False; print("AWAKE", flush=True)
 
     def unplug(self):
         self.live = False
@@ -105,14 +123,28 @@ def node_open_to_all():
     for _ in range(100):
         for d in os.listdir("/sys/bus/usb/devices"):
             p = f"/sys/bus/usb/devices/{d}/"
-            if os.path.exists(p + "idVendor") and open(p + "idVendor").read().strip() == "1209":
+            if os.path.exists(p + "idVendor") and open(p + "idVendor").read().strip() in ("1209", "03f0") and open(p + "manufacturer").read().strip() == FIELD.get("MFG", "Maker"):
                 n = "/dev/bus/usb/%03d/%03d" % (int(open(p + "busnum").read()), int(open(p + "devnum").read()))
                 if os.path.exists(n): os.chmod(n, 0o666); return n
         time.sleep(0.05)
 
+def readable_from_the_start():
+    """Without this Android looks at the new device before node_open_to_all() is done, cannot read its name, and so does
+    not recognise a printer that was allowed before. Files made in the virtual port's folder start with these rights."""
+    rights = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in ((1, 7, 0xFFFFFFFF), (2, 6, 1000), (4, 5, 0xFFFFFFFF), (16, 7, 0xFFFFFFFF), (32, 5, 0xFFFFFFFF)))
+    for d in os.listdir(VHCI):
+        if d.startswith("usb") and os.path.exists(f"{VHCI}/{d}/busnum"):
+            try: os.setxattr("/dev/bus/usb/%03d" % int(open(f"{VHCI}/{d}/busnum").read()), "system.posix_acl_default", rights)
+            except OSError as e: print("rights:", e, flush=True)
+
 os.makedirs(OUT, exist_ok=True)
+readable_from_the_start()
+def become_printer():
+    global n, p
+    time.sleep(0.5); p.unplug(); time.sleep(1.5); n += 1; p = Printer(n); print("PLUGGED", node_open_to_all(), "as a printer", flush=True)
+
 n = 1
-p = Printer(n); print("PLUGGED", node_open_to_all(), flush=True)
+p = Printer(n, DISC); print("PLUGGED", node_open_to_all(), flush=True)
 for line in sys.stdin:
     w = line.split()
     if not w: continue

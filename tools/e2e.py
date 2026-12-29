@@ -82,6 +82,10 @@ PRINTS = [
     ("PsPdf", "POSTSCRIPT", ["--colour"], "application/pdf", "document-a4", "a4", True),
     ("PsPwg", "POSTSCRIPT", [], "image/pwg-raster", "document-letter", "letter", False),
     ("BrotherUrf", "BROTHER", [], "image/urf", "document-a4", "a4", False),
+    ("HpZjsUrf", "HPZJS", [], "image/urf", "document-a4", "a4", False),
+    ("HpXqxPwg", "HPXQX", ["--paper", "Letter"], "image/pwg-raster", "document-letter", "letter", False),
+    ("EpsonPwg", "ESCPR", ["--colour"], "image/pwg-raster", "document-a4", "a4", True),
+    ("EpsonUrf", "ESCPR", ["--paper", "Letter"], "image/urf", "document-letter", "letter", False),
 ]
 
 

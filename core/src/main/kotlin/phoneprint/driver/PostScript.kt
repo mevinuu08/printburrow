@@ -18,7 +18,7 @@ object PostScript : Driver {
         out.ascii("<</Duplex ${setup.duplex}/Tumble ${setup.duplex && setup.duplexShortEdge}>>try\n")
     }
 
-    override fun page(out: OutputStream, setup: PrintSetup, media: Media, page: Page, number: Int) {
+    override fun page(out: OutputStream, setup: PrintSetup, media: Media, page: Page, number: Int, left: Int) {
         val rgb = page.channels == 3
         out.ascii("%%Page: $number $number\nsave\n/Device${if (rgb) "RGB" else "Gray"} setcolorspace\n")
         out.ascii("${points(media.left)} ${points(media.bottom)} translate ${num(page.width * 72.0 / media.dpi)} ${num(page.height * 72.0 / media.dpi)} scale\n")

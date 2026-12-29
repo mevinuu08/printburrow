@@ -18,7 +18,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** A printer on the USB cable, spoken to as the USB printer class describes. */
 class UsbPrinter private constructor(val device: UsbDevice, private val connection: UsbDeviceConnection, private val face: UsbInterface, private val out: UsbEndpoint) : PrinterLink {
     @Volatile private var gone = false
-    override val id: DeviceId = readId()
+    override var id: DeviceId = readId(); private set
+    /** Asks again, for printers whose answer changes. */
+    fun askAgain(): DeviceId { if (!gone) id = readId(); return id }
 
     private fun readId(): DeviceId {
         val b = ByteArray(1024)
@@ -100,8 +102,25 @@ class UsbPrinter private constructor(val device: UsbDevice, private val connecti
 
         fun isPrinter(d: UsbDevice) = face(d) != null
 
-        /** Some HP printers first pretend to be a disc with the Windows driver on it ("Smart Install"). */
-        fun isHpDisc(d: UsbDevice) = d.vendorId == 0x03f0 && (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE } && !isPrinter(d)
+        /**
+         * Some HP printers first pretend to be a disc with the Windows driver on it ("Smart Install"). HP also makes USB
+         * sticks, so this goes by the numbers that those printers have.
+         */
+        fun isHpDisc(d: UsbDevice) = d.vendorId == 0x03f0 && (d.productId and 255 == 0x2a || d.productName?.contains("LaserJet", true) == true) && disc(d) != null && !isPrinter(d)
+        private fun disc(d: UsbDevice) = (0 until d.interfaceCount).map(d::getInterface).firstOrNull { it.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE && out(it) != null }
+
+        /** Asks it to be a printer instead. It then comes back as if plugged in again. The message is the one from usb_modeswitch. */
+        fun leaveDiscMode(manager: UsbManager, d: UsbDevice): Boolean {
+            val face = disc(d) ?: return false
+            val c = try { manager.openDevice(d) } catch (e: RuntimeException) { null } ?: return false
+            try {
+                if (!c.claimInterface(face, true)) return false
+                val message = ByteArray(31)
+                "USBC\u0012\u0034\u0056\u0078".forEachIndexed { i, ch -> message[i] = ch.code.toByte() }
+                message[14] = 6; message[15] = 0xd0.toByte()
+                return c.bulkTransfer(out(face)!!, message, message.size, 3000) == message.size
+            } finally { c.releaseInterface(face); c.close() }
+        }
 
         /** Null when Android does not let us, for example because the cable was pulled this moment. */
         fun open(manager: UsbManager, d: UsbDevice): UsbPrinter? {

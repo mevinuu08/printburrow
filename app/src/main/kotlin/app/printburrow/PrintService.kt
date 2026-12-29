@@ -23,6 +23,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import phoneprint.device.StartupFile
 import phoneprint.job.JobState
 import phoneprint.mdns.Link
 import java.io.IOException
@@ -37,6 +38,8 @@ class PrintService : Service() {
     private var printer: UsbPrinter? = null
     private var links: List<Link> = emptyList()
     private var asked = HashSet<String>()
+    /** Discs already asked to become printers. */
+    private val awakened = HashSet<String>()
     private var wake: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
     private var multicast: WifiManager.MulticastLock? = null
@@ -85,11 +88,11 @@ class PrintService : Service() {
             registerReceiver(inside, own, "$packageName.OWN", null)
         }
         try { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).registerNetworkCallback(NetworkRequest.Builder().build(), networks) } catch (e: RuntimeException) { Log.w(Hub.TAG, "networks: $e") }
-        work.post(::cable)
+        work.post { cable(ask = hub.visible) }
         work.post(round)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int { work.post(::cable); return START_STICKY }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int { work.post { cable() }; return START_STICKY }
 
     override fun onDestroy() {
         hub.forget(redraw)
@@ -113,28 +116,54 @@ class PrintService : Service() {
 
     // ---- The cable. All on the control thread. ----
 
-    fun lookAgain() { work.post { asked.clear(); cable() } }
+    /** Someone is looking at the app: a good moment for Android's question. */
+    fun lookAgain() { notices.cancel(2); work.post { asked.clear(); cable(ask = true) } }
 
-    private fun cable() {
+    /**
+     * [ask]: show Android's permission window if needed. Not when the cable has just been plugged in, because then
+     * Android shows its own, better one, which also has "always" for the time after a restart.
+     */
+    private fun cable(ask: Boolean = false) {
         printer?.let { p -> if (usb.deviceList.values.any { it.deviceName == p.device.deviceName }) return else lose() }
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST) && usb.deviceList.isEmpty()) return hub.cable(Cable.NO_USB_HOST)
         val devices = usb.deviceList.values
-        val d = devices.firstOrNull { UsbPrinter.isPrinter(it) }
-            ?: return devices.firstOrNull { UsbPrinter.isHpDisc(it) }.let { hub.cable(if (it != null) Cable.DISC_MODE else Cable.NOTHING, it?.productName ?: "") }
+        val d = devices.firstOrNull { UsbPrinter.isPrinter(it) } ?: devices.firstOrNull { UsbPrinter.isHpDisc(it) } ?: return hub.cable(Cable.NOTHING)
         val name = d.productName ?: "USB printer"
         if (!usb.hasPermission(d)) {
             hub.cable(Cable.NEEDS_PERMISSION, name)
-            if (asked.add(d.deviceName)) {
+            if (ask && asked.add(d.deviceName)) {
                 val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 usb.requestPermission(d, PendingIntent.getBroadcast(this, 0, Intent(PERMISSION).setPackage(packageName), flags or PendingIntent.FLAG_UPDATE_CURRENT))
             }
             return
         }
+        if (!UsbPrinter.isPrinter(d)) {
+            // Once. It should come back as a printer within seconds; if not, the next look, 20 seconds later, says so.
+            if (awakened.add(d.deviceName) && UsbPrinter.leaveDiscMode(usb, d)) return hub.cable(Cable.STARTING, name)
+            return hub.cable(Cable.DISC_MODE, name)
+        }
         val p = UsbPrinter.open(usb, d) ?: return hub.cable(Cable.CANNOT_OPEN, name)
         printer = p
         hold { wake?.acquire() }
+        StartupFile.neededBy(p.id)?.let { if (!startUp(p, it)) { lose(); return hub.cable(Cable.NEEDS_FILE, p.id.name) } }
+        // Named after the first printer it meets, unless the person chose a name.
+        if (!hub.settings.named && p.id.model.isNotEmpty()) hub.change { it.copy(name = p.id.name.take(40)) }
         hub.server.connect(p)
         hub.cable(Cable.READY, p.id.name)
+    }
+
+    /** True when the printer has its software. Takes a while, but until then there is nothing else to do anyway. */
+    private fun startUp(p: UsbPrinter, model: String): Boolean {
+        val file = hub.startupFile(model) ?: return false
+        // Once for each time it is switched on, or when the person looks again.
+        if (!asked.add("file for " + p.device.deviceName)) return false
+        hub.cable(Cable.STARTING, p.id.name)
+        try {
+            p.write(file, file.size) { false }
+            repeat(40) { Thread.sleep(500); if (StartupFile.neededBy(p.askAgain()) == null) return true }
+            Log.w(Hub.TAG, "the printer did not start with its file")
+        } catch (e: IOException) { Log.w(Hub.TAG, "start-up file: $e") }
+        return false
     }
 
     private fun lose() {
@@ -153,11 +182,11 @@ class PrintService : Service() {
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     @Suppress("DEPRECATION") val d = i.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
                     printer?.let { if (it.device.deviceName == d?.deviceName) it.unplugged() }
-                    work.post { asked.remove(d?.deviceName); if (printer?.device?.deviceName == d?.deviceName) lose(); cable() }
+                    work.post { asked.remove(d?.deviceName); asked.remove("file for " + d?.deviceName); awakened.remove(d?.deviceName); if (printer?.device?.deviceName == d?.deviceName) lose(); cable() }
                 }
                 // Printers need a moment before they answer.
-                UsbManager.ACTION_USB_DEVICE_ATTACHED -> work.postDelayed(::cable, 700)
-                else -> work.postDelayed(::network, 500)
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> work.postDelayed({ cable() }, 700)
+                else -> work.postDelayed(check, 500)
             }
         }
     }
@@ -199,7 +228,7 @@ class PrintService : Service() {
         override fun onReceive(c: Context, i: Intent) {
             val client = i.getStringExtra("client")
             when (i.action) {
-                PERMISSION -> work.post(::cable)
+                PERMISSION -> work.post { cable() }
                 ALLOW -> if (client != null) { notices.cancel(client, 3); work.post { hub.allow(client) } }
                 REFUSE -> if (client != null) { notices.cancel(client, 3); work.post { hub.server.refuse(client) } }
                 CANCEL -> hub.server.queue.current?.let { hub.server.queue.cancel(it, "Cancelled on the phone") }
@@ -244,11 +273,11 @@ class PrintService : Service() {
         val text = s.title + "|" + s.text + (hub.server.queue.current != null)
         if (text != shown) { shown = text; notices.notify(1, build()) }
         // Out of paper and the like: once, when it starts and only while something is waiting to print.
-        val trouble = hub.server.queue.current?.takeIf { it.state == JobState.STOPPED }?.message ?: if (hub.cable == Cable.NEEDS_PERMISSION) "Tap to let this app use the printer" else ""
-        if (trouble != warned) {
+        val trouble = hub.server.queue.current?.takeIf { it.state == JobState.STOPPED }?.message ?: when (hub.cable) { Cable.NEEDS_PERMISSION -> "Tap to let this app use the printer"; Cable.NEEDS_FILE -> "Tap to give this printer the file it needs"; else -> "" }
+        if (trouble != warned && (!hub.visible || trouble.isEmpty())) {
             warned = trouble
             if (trouble.isEmpty()) notices.cancel(2)
-            else notices.notify(2, builder("help").setContentTitle(if (hub.cable == Cable.NEEDS_PERMISSION) hub.cableName else "The printer needs help").setContentText(trouble).setAutoCancel(true).build())
+            else notices.notify(2, builder("help").setContentTitle(if (hub.cable == Cable.NEEDS_PERMISSION || hub.cable == Cable.NEEDS_FILE) hub.cableName else "The printer needs help").setContentText(trouble).setAutoCancel(true).build())
         }
     }
 

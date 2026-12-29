@@ -11,6 +11,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import phoneprint.PrintServer
+import phoneprint.device.StartupFile
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
@@ -18,7 +19,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 class App : Application()
 
 /** What is wrong with the cable, or nothing. */
-enum class Cable { NOTHING, READY, NEEDS_PERMISSION, DISC_MODE, CANNOT_OPEN, NO_USB_HOST }
+enum class Cable { NOTHING, READY, NEEDS_PERMISSION, STARTING, NEEDS_FILE, DISC_MODE, CANNOT_OPEN, NO_USB_HOST }
 
 /** The one print server of this app, shared by the service and the screens. */
 class Hub private constructor(context: Context) {
@@ -34,6 +35,8 @@ class Hub private constructor(context: Context) {
     /** Why the printer cannot be reached from the network, or empty. */
     @Volatile var networkProblem = ""; private set
     @Volatile var running = false; private set
+    /** The main window is on screen, so there is no need for a notification about what it already shows. */
+    @Volatile var visible = false
     @Volatile var service: PrintService? = null
     val work = Handler(HandlerThread("control").apply { start() }.looper)
 
@@ -65,9 +68,23 @@ class Hub private constructor(context: Context) {
         synchronized(settings) {
             val c = edit(server.config)
             settings.save(c)
-            server.update(c)
+            try { server.update(c) } catch (e: java.io.IOException) { network("The network port is busy") }
         }
     }.start()
+
+    // ---- The start-up file that some HP lasers need every time they are switched on. ----
+
+    private fun startup(model: String) = File(context.noBackupFilesDir, "startup-$model")
+    fun startupFile(model: String): ByteArray? = startup(model).let { if (it.isFile) it.readBytes() else null }
+
+    /** Takes what [model] needs from the file that the person chose. Throws an IOException that says what is wrong. */
+    fun startupFile(model: String, chosen: java.io.InputStream, name: String) {
+        val b = StartupFile.find(chosen, name, model)
+        val new = File(context.noBackupFilesDir, "startup.new")
+        new.writeBytes(b)
+        if (!new.renameTo(startup(model))) throw java.io.IOException("This phone's storage is full")
+        service?.lookAgain()
+    }
 
     fun allow(client: String) { server.allow(client); settings.save(server.config); changed() }
 

@@ -2,7 +2,7 @@
 """Turns what a printer was sent back into pictures of the paper, and compares them with the original.
 
 Each language is read by someone else's program where there is one: GhostPCL for PCL, Ghostscript for
-PostScript. ESC/POS and Brother have small readers here, written from the format and not from our own code.
+PostScript, libjbig for the pictures that HP lasers get. ESC/POS, Epson and Brother have small readers here, written from the format and not from our own code.
 """
 import os, re, subprocess, sys, tempfile
 from PIL import Image, ImageChops, ImageFilter, ImageStat
@@ -16,9 +16,9 @@ def pages(data, language, dpi=100, paper="a4", native=300):
         return [escpos(data)]
     if language == "BROTHER":
         return brother(data, dpi, paper)
-    if language in ("ZJS", "XQX"):
+    if language in ("HPZJS", "HPXQX", "ESCPR"):
         from hostbased import read
-        return read(data, dpi, paper)
+        return read(data, language, dpi, paper)
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, "in")
         open(src, "wb").write(data)

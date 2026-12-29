@@ -28,7 +28,7 @@ object Pcl5 : Driver {
         out.ascii("\u001b&l1X\u001b&l${size}A\u001b&l0O\u001b&l${sides}S\u001b&l0E\u001b*t${setup.dpi}R\u001b&u${setup.dpi}D")
     }
 
-    override fun page(out: OutputStream, setup: PrintSetup, media: Media, page: Page, number: Int) {
+    override fun page(out: OutputStream, setup: PrintSetup, media: Media, page: Page, number: Int, left: Int) {
         val grey = ByteArray(page.width)
         val bits = ByteArray((page.width + 7) / 8)
         val packed = ByteArray(packBitsRoom(bits.size))

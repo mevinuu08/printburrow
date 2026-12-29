@@ -19,6 +19,8 @@ abstract class Page(val width: Int, val height: Int, val dpiX: Int, val dpiY: In
 /** A document as a series of pages. Ask for the next page only when done with the last one. */
 interface PageSource : Closeable {
     fun next(): Page?
+    /** How many pages there are in all, if that is known without reading them. */
+    val count: Int? get() = null
 }
 
 object Limits {

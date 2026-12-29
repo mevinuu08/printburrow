@@ -110,7 +110,7 @@ class Choices(private val a: MainActivity) {
             if (language != Language.ESCPOS) {
                 put(text("Paper in the printer", 15f, R.color.soft), 10)
                 put(choice(Paper.SHEETS.map { it to it.label }, now.paper) { p -> hub.change { it.copy(paper = p) } }, 6)
-                if (language == null || language.dpis.size > 1) {
+                if (language == null || language.dpis.size > 1 || language == Language.ESCPR) {
                     put(text("Quality", 15f, R.color.soft), 14)
                     put(choice(listOf(false to "Fast", true to "Fine"), now.fine) { f -> hub.change { it.copy(fine = f) } }, 6)
                 }
@@ -167,7 +167,7 @@ class Guide(private val a: MainActivity) {
                 "The printer is not in the list" to "Both devices must be on the same Wi-Fi. Guest networks, and some routers with \"AP isolation\", keep devices apart. A VPN on the other device can hide it too.",
                 "The phone does not see the printer" to "Try another adapter: some only charge. Some phones have \"OTG connection\" in their settings, which must be on. Not every phone can do this.",
                 "Strange signs come out" to "The printer understands another language. Switch it off, then choose another one in Settings, or \"Automatic\".",
-                "An HP printer acts like a disc" to "Some HP printers show a disc with Windows software first. In the printer's own menu, or with HP's tool on a computer, switch off \"HP Smart Install\".",
+                "An HP printer acts like a disc" to "Some HP printers show a disc with Windows software first. The app asks them to stop that. If yours does not listen, switch off \"HP Smart Install\" in the printer's own menu, or with HP's tool on a computer.",
                 "Printing stops when the screen is off" to "Let the app stay awake: Android settings, Apps, Printburrow, Battery, Unrestricted. Some makers have an extra list of apps that may start by themselves.",
             )) { put(text(q, 16.5f, bold = true), 12); put(text(answer, 15.5f, R.color.soft), 2) }
         }, 12)
@@ -177,7 +177,7 @@ class Guide(private val a: MainActivity) {
         }, 12)
         c.put(card(Shape.CARD2) {
             put(heading("About", 20f))
-            put(text("Printburrow ${BuildConfig.VERSION_NAME}. Free software under the GNU General Public License, version 3 or later, without any warranty. The part for Brother printers is based on brlaser by Peter De Wachter. Not connected with any printer maker.", 15.5f), 8)
+            put(text("Printburrow ${BuildConfig.VERSION_NAME}. Free software under the GNU General Public License, version 3 or later, without any warranty. The part for Brother printers is based on brlaser by Peter De Wachter, the part for small HP lasers on foo2zjs by Rick Richardson and JBIG-KIT by Markus Kuhn, and the part for Epson inkjets on Epson's own free driver. Not connected with any printer maker.", 15.5f), 8)
         }, 12)
     }
 }

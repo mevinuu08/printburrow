@@ -6,6 +6,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.BindException
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
@@ -59,9 +60,14 @@ class HttpServer(
 
     @Throws(IOException::class)
     fun start() {
-        val s = ServerSocket()
-        s.reuseAddress = true
-        s.bind(InetSocketAddress(port), 50)
+        // After a change of Wi-Fi the old socket may need a moment to let go of the port.
+        var tries = 0
+        var s: ServerSocket
+        while (true) {
+            s = ServerSocket()
+            s.reuseAddress = true
+            try { s.bind(InetSocketAddress(port), 50); break } catch (e: BindException) { s.closeQuietly(); if (++tries == 10) throw e; Thread.sleep(200) }
+        }
         socket = s
         Thread({ accept(s) }, "http-accept").apply { isDaemon = true }.start()
     }

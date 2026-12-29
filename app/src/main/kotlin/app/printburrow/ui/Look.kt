@@ -50,7 +50,7 @@ fun Context.heading(s: CharSequence, size: Float = 22f) = TextView(this).apply {
 }
 
 fun Context.column(pad: Int = 0, block: LinearLayout.() -> Unit = {}) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(pad), dp(pad), dp(pad), dp(pad)); block() }
-fun Context.row(block: LinearLayout.() -> Unit = {}) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; block() }
+fun Context.row(block: LinearLayout.() -> Unit = {}) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; isBaselineAligned = false; block() }
 
 /** Adds a view under or beside the last one, with [gap] before it. A [weight] makes it take the free width of a row. */
 fun <V : View> LinearLayout.put(v: V, gap: Int = 0, weight: Float = 0f, wide: Boolean = orientation == LinearLayout.VERTICAL): V {
@@ -95,7 +95,7 @@ fun Context.toggle(title: String, about: String?, on: Boolean, change: (Boolean)
         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
         if (Build.VERSION.SDK_INT >= 23) {
             thumbTintList = ColorStateList(states, intArrayOf(tint(R.color.leaf), tint(R.color.soft)))
-            trackTintList = ColorStateList(states, intArrayOf(tint(R.color.hill), tint(R.color.sand)))
+            trackTintList = ColorStateList(states, intArrayOf(tint(R.color.leaf), tint(R.color.soft)))
         }
         setOnCheckedChangeListener { _: CompoundButton, v: Boolean -> change(v) }
     }

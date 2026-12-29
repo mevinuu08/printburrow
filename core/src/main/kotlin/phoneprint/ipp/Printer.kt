@@ -18,7 +18,7 @@ data class Abilities(
     val receipt get() = language == Language.ESCPOS
 
     /** What clients are told to draw at. Receipt printers work at 203 dpi, which few clients know, so they send 300. */
-    val clientDpi get() = if (dpi == 600) 600 else 300
+    val clientDpi get() = if (dpi == 600 || dpi == 360) dpi else 300
 
     /** The most careful margins of our drivers, in hundredths of a millimetre. */
     val margins: Media get() = (language ?: Language.PCL5).driver.media(

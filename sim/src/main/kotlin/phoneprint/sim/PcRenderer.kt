@@ -33,6 +33,7 @@ class PcRenderer : Renderer {
     private class Pdf(file: File, private val target: RenderTarget) : PageSource {
         private val doc = try { Loader.loadPDF(file) } catch (e: Exception) { throw DocumentException("The PDF is damaged or locked") }
         private var next = 0
+        override val count get() = (1..doc.numberOfPages).count(target::wants)
         override fun next(): Page? {
             while (next < doc.numberOfPages && !target.wants(next + 1)) next++
             if (next >= doc.numberOfPages) return null
@@ -72,6 +73,7 @@ class PcRenderer : Renderer {
             }
             return ImagePage(page, m.dpi, target.colour)
         }
+        override val count get() = 1
         override fun close() {}
     }
 }

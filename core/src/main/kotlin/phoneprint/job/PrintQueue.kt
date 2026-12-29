@@ -254,15 +254,17 @@ class PrintQueue(
                 if (job.cancelled) return
                 openDocument(job.file ?: return, job.format!!, target, renderer).use { doc ->
                     var number = 0
+                    var total = 0
                     while (!job.cancelled) {
                         val page = doc.next() ?: break
+                        if (number == 0) total = doc.count ?: if (setup.language.countsPages) countPages(job, target) else 0
                         // Nothing is sent before the first page is known to be readable.
                         if (number == 0) { driver.begin(out, setup); started = true }
                         number++
                         if (number > Limits.MAX_PAGES) throw DocumentException("The document has more than ${Limits.MAX_PAGES} pages")
                         val fitted = FittedPage(page, media, setup.colour, job.options.fill && job.format != Format.PDF)
                         val guarded = Guarded(fitted, job)
-                        driver.page(out, setup, media, guarded, number)
+                        driver.page(out, setup, media, guarded, number, maxOf(0, total - number))
                         guarded.broken?.let { throw it }
                         if (!job.cancelled) { job.pagesDone++; onChange() }
                     }
@@ -276,6 +278,16 @@ class PrintQueue(
             throw e
         } finally {
             if (out.incomplete) printer.link.reset()
+        }
+    }
+
+    /** Raster documents do not say how many pages they have, so this reads through one. */
+    private fun countPages(job: Job, target: RenderTarget): Int {
+        val file = job.file ?: return 0
+        return openDocument(file, job.format!!, target, renderer).use { doc ->
+            var n = 0
+            while (!job.cancelled && try { doc.next() != null } catch (e: DocumentException) { false }) n++
+            n
         }
     }
 

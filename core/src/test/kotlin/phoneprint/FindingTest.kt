@@ -106,6 +106,20 @@ class FindingTest {
         } finally { a.stop(); other.stop() }
     }
 
+    @Test fun renamingDoesNotCutOffADocumentThatIsArriving() = Rig().use { r ->
+        val body = r.request(phoneprint.ipp.Op.PRINT_JOB).encode() + Make.pwg(2480, 3508) { x, _ -> x and 255 }
+        java.net.Socket("127.0.0.1", r.url.substringAfterLast(':').toInt()).use { s ->
+            s.soTimeout = 5000
+            s.getOutputStream().write("POST /ipp/print HTTP/1.1\r\nHost: x.local\r\nContent-Type: application/ipp\r\nConnection: close\r\nContent-Length: ${body.size}\r\n\r\n".toByteArray())
+            s.getOutputStream().write(body, 0, 5000); s.getOutputStream().flush()
+            r.server.update(r.server.config.copy(name = "Renamed"))
+            s.getOutputStream().write(body, 5000, body.size - 5000); s.getOutputStream().flush()
+            assertTrue(String(s.getInputStream().readBytes()).startsWith("HTTP/1.1 200"))
+        }
+        r.await("the new name") { r.server.announcedName == "Renamed" }
+        assertTrue(r.get("/").second.contains("Renamed"))
+    }
+
     @Test fun damagedNetworkPacketsAreIgnored() {
         val good = Packet(1, 0x8400, emptyList(), listOf(Record(listOf("a", "local"), Dns.PTR, 10, false, Packet.plainName(listOf("b", "local"))))).encode()
         val random = java.util.Random(5)

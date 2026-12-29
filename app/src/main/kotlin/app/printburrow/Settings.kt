@@ -20,12 +20,16 @@ class Settings(context: Context) {
         get() = p.getBoolean("on", true)
         set(v) = p.edit().putBoolean("on", v).apply()
 
+    val named get() = p.contains("name")
+
     /** Reminders the user has waved away. */
     fun hidden(what: String) = p.getBoolean("hide-$what", false)
     fun hide(what: String) = p.edit().putBoolean("hide-$what", true).apply()
 
+    private val firstName = "Printer on ${Build.MODEL}".take(40)
+
     fun load() = ServerConfig(
-        name = p.getString("name", null) ?: "Printer on ${Build.MODEL}".take(40),
+        name = p.getString("name", null) ?: firstName,
         uuid = uuid,
         paper = Paper.find(p.getString("paper", null)) ?: if (Locale.getDefault().country in LETTER) Paper.LETTER else Paper.A4,
         fine = p.getBoolean("fine", false),
@@ -41,7 +45,7 @@ class Settings(context: Context) {
 
     fun save(c: ServerConfig) {
         p.edit().apply {
-            putString("name", c.name); putString("paper", c.paper.name); putBoolean("fine", c.fine); putBoolean("duplex", c.duplex)
+            if (named || c.name != firstName) putString("name", c.name); putString("paper", c.paper.name); putBoolean("fine", c.fine); putBoolean("duplex", c.duplex)
             c.colour.let { if (it == null) remove("colour") else putBoolean("colour", it) }
             putString("language", c.language?.name); putInt("dots", c.headDots); putBoolean("cut", c.cut)
             putBoolean("ask", c.access == Access.ASK); putStringSet("allowed", c.allowedClients); putBoolean("web", c.webPrinting)

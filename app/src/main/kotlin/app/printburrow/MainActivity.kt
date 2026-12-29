@@ -80,8 +80,8 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("place", place.name) }
-    override fun onStart() { super.onStart(); hub.listen(redraw); Hub.wake(this); hub.service?.lookAgain(); drawn = ""; redraw() }
-    override fun onStop() { hub.forget(redraw); super.onStop() }
+    override fun onStart() { super.onStart(); hub.visible = true; hub.listen(redraw); Hub.wake(this); hub.service?.lookAgain(); drawn = ""; redraw() }
+    override fun onStop() { hub.visible = false; hub.forget(redraw); super.onStop() }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); hub.service?.lookAgain() }
     override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) { drawn = ""; redraw() }
 
@@ -92,8 +92,8 @@ class MainActivity : Activity() {
     fun show(p: Place) {
         place = p
         val scroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false }
-        val middle = FrameLayout(this)
-        val content = column { setPadding(dp(20), dp(14), dp(20), dp(36)) }
+        val middle = FrameLayout(this).apply { clipChildren = false }
+        val content = column { setPadding(dp(20), dp(14), dp(20), dp(36)); clipToPadding = false; clipChildren = false }
         // On a tablet the lines would become too long to read.
         val wide = resources.displayMetrics.widthPixels > dp(640)
         middle.addView(content, FrameLayout.LayoutParams(if (wide) dp(600) else FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER_HORIZONTAL))
@@ -101,7 +101,9 @@ class MainActivity : Activity() {
         picture = null; lower = null; drawn = ""
         when (p) {
             Place.HOME -> {
+                // The picture reaches the edges of the screen.
                 picture = content.put(app.printburrow.ui.Burrow(this))
+                (picture!!.layoutParams as LinearLayout.LayoutParams).setMargins(-dp(20), -dp(10), -dp(20), 0)
                 title = content.put(heading("", 30f).apply { gravity = android.view.Gravity.CENTER; if (Build.VERSION.SDK_INT >= 19) accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }, 10)
                 line = content.put(text("", 16.5f, R.color.soft).apply { gravity = android.view.Gravity.CENTER }, 4)
                 lower = content.put(column())
@@ -167,11 +169,32 @@ class MainActivity : Activity() {
     private fun action(s: Status): View? = when {
         s.mood == Mood.ASLEEP -> button("Switch printing on") { hub.settings.on = true; Hub.wake(this) }
         hub.cable == Cable.NEEDS_PERMISSION -> button("Allow") { hub.service?.lookAgain() }
+        hub.cable == Cable.NEEDS_FILE -> fileCard()
         hub.cable == Cable.DISC_MODE || hub.cable == Cable.NO_USB_HOST -> button("How to fix this", Kind.WARM) { show(Place.GUIDE) }
         hub.cable == Cable.NOTHING -> button("Which cable do I need?", Kind.QUIET) { show(Place.GUIDE) }
         hub.server.printerId != null && !hub.server.usable -> button("Choose the language myself", Kind.WARM) { show(Place.SETTINGS) }
         hub.server.queue.paused -> button("Continue printing") { hub.server.queue.paused = false }
         else -> null
+    }
+
+    private fun fileCard() = card(Shape.CARD2, R.color.sand) {
+        put(heading("Where to get it", 20f))
+        put(text("The file belongs to HP, so it cannot come with this app. HP offers it for free. On the page that opens, scroll to the end and tap the last name that ends in \"plugin.run\" (about 11 MB). Then come back and choose the downloaded file.", 15.5f), 6)
+        put(button("Get HP's file", Kind.QUIET) { open(phoneprint.device.StartupFile.SOURCE) }, 14)
+        put(button("Choose the file") { go(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 3) }, 10)
+    }
+
+    private fun takeFile(uri: Uri) {
+        val model = Regex("\\bP?\\d{4}\\b").find(hub.cableName)?.value?.uppercase() ?: return
+        say("Reading the file")
+        Thread {
+            val answer = try {
+                val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: uri.lastPathSegment ?: ""
+                contentResolver.openInputStream(uri)?.use { hub.startupFile(model, it, name) } ?: throw java.io.IOException("The file cannot be opened")
+                "Saved. The printer gets it each time it is switched on."
+            } catch (e: java.io.IOException) { e.message ?: "The file cannot be read" } catch (e: SecurityException) { "The file cannot be opened" }
+            runOnUiThread { say(answer) }
+        }.start()
     }
 
     private fun askCard(j: Job) = card(Shape.CARD2, R.color.blush) {
@@ -256,12 +279,14 @@ class MainActivity : Activity() {
         "http://" + (if (it is Inet4Address) it.hostAddress else "[" + it.hostAddress!!.substringBefore('%') + "]") + ":" + hub.server.config.port
     }
 
-    private fun pick() = go(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "image/*")).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), forResult = true)
-    private fun go(i: Intent, forResult: Boolean) { @Suppress("DEPRECATION") try { if (forResult) startActivityForResult(i, 2) else startActivity(i) } catch (e: ActivityNotFoundException) { say("This phone has no file picker. Open the document in another app and share it to this one.") } }
+    private fun pick() = go(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "image/*")).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 2)
+    private fun go(i: Intent, code: Int) { @Suppress("DEPRECATION") try { startActivityForResult(i, code) } catch (e: ActivityNotFoundException) { say("This phone has no file picker. Open the document in another app and share it to this one.") } }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
-        if (code != 2 || result != RESULT_OK || data == null) return
+        if (result != RESULT_OK || data == null) return
+        if (code == 3) { data.data?.let(::takeFile); return }
+        if (code != 2) return
         val uris = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
         startActivity(ShareActivity.intent(this, uris))
     }

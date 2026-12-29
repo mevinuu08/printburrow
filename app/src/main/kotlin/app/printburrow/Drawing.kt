@@ -51,6 +51,7 @@ private const val END = IBinder.FIRST_CALL_TRANSACTION + 1
 private const val MARK_PAGE = 1
 private const val MARK_END = 0
 private const val MARK_ERROR = 2
+private const val MARK_COUNT = 3
 
 /** The side of the app: asks for a drawing and reads the rows. */
 class SafeRenderer(private val context: Context) : Renderer {
@@ -63,6 +64,7 @@ class SafeRenderer(private val context: Context) : Renderer {
         @Volatile private var busySince = 0L
         private var input: DataInputStream? = null
         private var page: RemotePage? = null
+        override var count: Int? = null; private set
 
         init {
             try {
@@ -107,16 +109,19 @@ class SafeRenderer(private val context: Context) : Renderer {
             page?.skipRest()
             return read { d ->
                 when (d.readInt()) {
-                    MARK_PAGE -> {
-                        val w = d.readInt(); val h = d.readInt()
-                        val m = target.media
-                        if (w !in 1..m.fullWidth * 2 || h !in 1..m.fullHeight * 2) throw IOException("size")
-                        RemotePage(w, h, m.dpi).also { page = it }
-                    }
+                    MARK_COUNT -> { count = d.readInt(); if (d.readInt() == MARK_PAGE) incoming(d) else throw IOException("page") }
+                    MARK_PAGE -> incoming(d)
                     MARK_ERROR -> throw DocumentException(d.readUTF())
                     else -> null
                 }
             }
+        }
+
+        private fun incoming(d: DataInputStream): Page {
+            val w = d.readInt(); val h = d.readInt()
+            val m = target.media
+            if (w !in 1..m.fullWidth * 2 || h !in 1..m.fullHeight * 2) throw IOException("size")
+            return RemotePage(w, h, m.dpi).also { page = it }
         }
 
         private inner class RemotePage(w: Int, h: Int, dpi: Int) : Page(w, h, dpi, dpi, if (target.colour) 3 else 1) {
@@ -188,6 +193,8 @@ class DrawingService : Service() {
         val media = target.media
         val paperWidth = media.paper.width * 72 / 2540.0; val paperHeight = media.paper.height * 72 / 2540.0
         var strip: Bitmap? = null
+        val count = (1..pdf.pageCount).count(target::wants)
+        if (count > 0) { out.writeInt(MARK_COUNT); out.writeInt(count) }
         for (n in 0 until pdf.pageCount) {
             if (!target.wants(n + 1)) continue
             val page = try { pdf.openPage(n) } catch (e: Exception) { throw DocumentException("Page ${n + 1} of this PDF is damaged") }
@@ -253,6 +260,7 @@ class DrawingService : Service() {
         m.postScale(s, s); m.postTranslate(media.x + (media.width - pw * s) / 2, media.y + (media.height - ph * s) / 2)
 
         val width = media.fullWidth; val height = media.fullHeight
+        out.writeInt(MARK_COUNT); out.writeInt(1)
         out.writeInt(MARK_PAGE); out.writeInt(width); out.writeInt(height)
         val rows = rowsInStrip(width, height)
         val strip = Bitmap.createBitmap(width, rows, Bitmap.Config.ARGB_8888)

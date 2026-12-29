@@ -48,7 +48,7 @@ object Identify {
     /** Private languages, with the name people know them by. */
     private val private = listOf(
         "ZJS" to "ZjStream", "XQX" to "XQX", "ACL" to "a private HP language", "LAVAFLOW" to "a private Konica Minolta language",
-        "ESCPL2" to "Epson ESC/P-R", "ESCPR" to "Epson ESC/P-R", "ESCP" to "Epson ESC/P", "BJ" to "a private Canon language",
+        "ESCPL2" to "Epson ESC/P 2, which is different for every model", "ESCP" to "Epson ESC/P", "BJ" to "a private Canon language",
         "CAPT" to "Canon CAPT", "UFR" to "Canon UFR II", "LIPS" to "Canon LIPS", "CPCA" to "a private Canon language", "BSCC" to "a private Canon language", "IVEC" to "a private Canon language",
         "SPL" to "Samsung SPL", "GDI" to "a Windows-only language (GDI)", "LDL" to "a private HP language", "SCP" to "a private HP language",
         "VLINK" to "a private HP language", "JR4" to "a private HP language", "PCL3GUI" to "a private HP inkjet language", "PCLM" to "PCLm",
@@ -63,12 +63,28 @@ object Identify {
     private fun brother(c: String) = c == "HBP" || c == "XL2HB"
     private fun receipt(c: String) = c.startsWith("ESC/POS") || c.startsWith("ESCPOS") || c == "EPSON-ESC/POS"
 
+    private fun epson(c: String) = c.startsWith("ESCPR")
+    private val oneInk = Regex("\\b(ET-)?M[12]\\d{2,3}\\b|\\bPX-S?1[67]0\\b|\\bPX-K\\d+|\\bWF-M\\d+")
+
     /** Not page languages: ways to talk about jobs, ink levels and the like. */
     private val chatter = setOf("PJL", "EJL", "PML", "MLC", "NPAP", "BDC", "D4", "D4PX", "DYN", "DW-PCL", "DW-", "BIDI-ECP", "ECP18", "NA", "NONE", "AUTOMATIC", "HTTP", "MIME", "SCL")
+
+    /** Small HP lasers do not say which of HP's two private wrappings they use, so this goes by name, as on Linux. */
+    private val hp = listOf(
+        Triple(Regex("LaserJet (Pro(fessional)? )?(1018|1020|1022(n|nw)?|M1319f?|P2035n?|P1102w?|P1566|P1606(dn)?|M12[aw])\\b", RegexOption.IGNORE_CASE), Language.HPZJS, true),
+        Triple(Regex("LaserJet (Pro(fessional)? )?(P100[5678]|P1505n?|P2014n?|M1005|M1120n?|M1132s?|M1212nf)\\b", RegexOption.IGNORE_CASE), Language.HPXQX, true),
+        // Sisters of the ones above that nobody has reported on.
+        Triple(Regex("LaserJet (Pro(fessional)? )?(P110[6-9]w?)\\b", RegexOption.IGNORE_CASE), Language.HPZJS, false),
+        Triple(Regex("LaserJet (Pro(fessional)? )?(M1136|M121[3-9]\\w*)\\b", RegexOption.IGNORE_CASE), Language.HPXQX, false),
+    )
 
     fun check(id: DeviceId): Verdict {
         val cmds = id.commands
         val name = id.name.ifEmpty { "This printer" }
+        if (cmds.none { pcl5(it) || pclXl(it) || postscript(it) }) hp.firstOrNull { it.first.containsMatchIn(id.model) }?.let { (_, language, sure) ->
+            return if (sure) Verdict(Support.YES, listOf(language), "$name should work, using ${language.label}.", true)
+            else Verdict(Support.MAYBE, listOf(language), "$name is very much like HP printers that work with this app. Print the test page to find out.", true)
+        }
         val colour = colourName.containsMatchIn(id.model) || cmds.any { it.startsWith("PCL5C") }
         val found = ArrayList<Language>()
         if (cmds.any(::pcl5)) found += Language.PCL5
@@ -76,12 +92,13 @@ object Identify {
         if (cmds.any(::postscript)) found += Language.POSTSCRIPT
         if (cmds.any(::brother)) found += Language.BROTHER
         if (cmds.any(::receipt)) found += Language.ESCPOS
+        if (cmds.any(::epson)) found += Language.ESCPR
         if (colour) found.sortBy { if (it.colour) 0 else 1 }
         val pjl = cmds.any { it == "PJL" }
         if (inkjet.containsMatchIn(id.model) && found == listOf(Language.PCL5)) {
             return Verdict(Support.MAYBE, found, "$name is an inkjet. Some of these understand our simplest mode, in black and white only. Print the test page to find out.", pjl)
         }
-        if (found.isNotEmpty()) return Verdict(Support.YES, found, "$name should work, using ${found[0].label}.", pjl, colour)
+        if (found.isNotEmpty()) return Verdict(Support.YES, found, "$name should work, using ${found[0].label}.", pjl, colour || found[0] == Language.ESCPR && !oneInk.containsMatchIn(id.model))
         val known = private.firstOrNull { (code, _) -> cmds.any { it.startsWith(code) } }
         return when {
             known != null -> Verdict(Support.NO, emptyList(), "$name only understands ${known.second}. This app cannot speak it, so nothing will be sent to the printer.", pjl)

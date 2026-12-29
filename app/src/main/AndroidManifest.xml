@@ -20,7 +20,8 @@
     <permission android:name="${applicationId}.OWN" android:protectionLevel="signature" />
     <uses-permission android:name="${applicationId}.OWN" />
 
-    <!-- directBootAware: after a restart, printing works before anyone unlocks the phone. -->
+    <!-- directBootAware: after a restart, printing works before anyone unlocks the phone. Android looks at it for each part
+         separately, and gives the printer back at start-up only if the main screen has it too. -->
     <application
         android:name=".App"
         android:allowBackup="false"
@@ -35,6 +36,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:directBootAware="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTask">
@@ -71,18 +73,21 @@
 
         <service
             android:name=".PrintService"
+            android:directBootAware="true"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
         <!-- Documents from strangers are opened in a separate process that has no permissions, no network and no files. -->
         <service
             android:name=".DrawingService"
+            android:directBootAware="true"
             android:exported="false"
             android:isolatedProcess="true"
             android:process=":drawing" />
 
         <receiver
             android:name=".StartReceiver"
+            android:directBootAware="true"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />

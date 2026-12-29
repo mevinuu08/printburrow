@@ -89,7 +89,7 @@ class PrintServer(
         val language = a.language ?: return null
         return PrintSetup(
             language, a.paper, a.dpi, colour = a.colour && o.colour, duplex = a.duplex && o.duplex, duplexShortEdge = o.duplexShortEdge,
-            pjl = verdict?.pjl == true, model = printerId?.model ?: "", cut = config.cut, headDots = config.headDots,
+            pjl = verdict?.pjl == true, model = printerId?.model ?: "", cut = config.cut, headDots = config.headDots, fine = config.fine,
         )
     }
 
@@ -116,9 +116,13 @@ class PrintServer(
         val old = config
         config = new
         configChanged()
-        if (online && (old.port != new.port || old.name != new.name)) { val l = links; goOffline(); goOnline(l) } else mdns?.refresh()
+        if (online && old.port != new.port) { val l = links; goOffline(); goOnline(l) }
+        // A new name needs only a new announcement. Documents that are arriving are not disturbed.
+        else if (online && old.name != new.name) synchronized(this) { mdns?.stop(); http?.let { mdns = announce(it) } }
         events.changed()
     }
+
+    private fun announce(server: HttpServer) = Responder({ links }, hostLabel, server.boundPort, config.name, ::txt, { announcedName = it; events.changed() }, events::log).also { it.start() }
 
     fun allow(client: String) {
         config = config.copy(allowedClients = config.allowedClients + client)
@@ -138,7 +142,7 @@ class PrintServer(
         val server = HttpServer(config.port, ::isLocal, ::serve, events::log)
         server.start()
         http = server
-        mdns = Responder({ links }, hostLabel, server.boundPort, config.name, ::txt, { announcedName = it; events.changed() }, events::log).also { it.start() }
+        mdns = announce(server)
         events.changed()
     }
 

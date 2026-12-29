@@ -32,7 +32,7 @@ object PclXl : Driver {
             .to(out)
     }
 
-    override fun page(out: OutputStream, setup: PrintSetup, media: Media, page: Page, number: Int) {
+    override fun page(out: OutputStream, setup: PrintSetup, media: Media, page: Page, number: Int, left: Int) {
         val size = when (setup.paper) { Paper.LETTER -> 0; Paper.LEGAL -> 1; Paper.A5 -> 16; else -> 2 }
         val c = Codes().ubyte(40, 0).ubyte(37, size).ubyte(38, 1) // portrait, paper size, automatic tray
         if (setup.duplex) c.ubyte(53, if (setup.duplexShortEdge) 0 else 1).ubyte(54, (number - 1) and 1) else c.ubyte(52, 0)

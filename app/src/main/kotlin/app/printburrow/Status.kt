@@ -18,6 +18,8 @@ class Status(val mood: Mood, val title: String, val text: String) {
                 !hub.running || !hub.settings.on -> Status(Mood.ASLEEP, "Printing is off", "Nobody can print until you switch it on.")
                 hub.cable == Cable.NO_USB_HOST -> Status(Mood.TROUBLE, "No USB for printers", "This phone says it cannot connect USB devices. Try another old phone.")
                 hub.cable == Cable.NEEDS_PERMISSION -> Status(Mood.TROUBLE, "May I use the printer?", "Android asks you once before an app may use ${hub.cableName.ifEmpty { "the printer" }}.")
+                hub.cable == Cable.STARTING -> Status(Mood.BUSY, "Waking the printer", "This takes up to half a minute.")
+                hub.cable == Cable.NEEDS_FILE -> Status(Mood.TROUBLE, "One file is missing", "The ${hub.cableName} forgets its own software whenever it is switched off. Give this app HP's file once, and it sends it each time.")
                 hub.cable == Cable.DISC_MODE -> Status(Mood.TROUBLE, "The printer acts like a disc", "This HP printer is showing its Windows driver disc. Switch off \"Smart Install\" in the printer: the guide says how.")
                 hub.cable == Cable.CANNOT_OPEN -> Status(Mood.TROUBLE, "Can't reach the printer", "Unplug the USB cable, wait a moment, and plug it in again.")
                 s.printerId == null -> Status(Mood.WAITING, "Plug in the printer", "Use the USB adapter, and switch the printer on.")

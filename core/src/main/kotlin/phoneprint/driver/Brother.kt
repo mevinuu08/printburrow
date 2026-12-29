@@ -30,7 +30,7 @@ object Brother : Driver {
         if (setup.duplex) out.ascii(if (setup.duplexShortEdge) "\u001b&l2S" else "\u001b&l1S")
     }
 
-    override fun page(out: OutputStream, setup: PrintSetup, media: Media, page: Page, number: Int) {
+    override fun page(out: OutputStream, setup: PrintSetup, media: Media, page: Page, number: Int, left: Int) {
         val grey = ByteArray(page.width)
         var line = ByteArray((page.width + 7) / 8)
         var reference = ByteArray(line.size)
