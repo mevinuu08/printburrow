@@ -10,8 +10,8 @@ from PIL import Image, ImageChops, ImageFilter, ImageStat
 GPCL = os.environ.get("GPCL6", "gpcl6")
 
 
-def pages(data, language, dpi=100, paper="a4"):
-    """Pictures of the printed pages, full paper size, in RGB at [dpi]."""
+def pages(data, language, dpi=100, paper="a4", native=300):
+    """Pictures of the printed pages, full paper size, in RGB at [dpi]. [native] is what the printer was set to."""
     if language == "ESCPOS":
         return [escpos(data)]
     if language == "BROTHER":
@@ -28,13 +28,13 @@ def pages(data, language, dpi=100, paper="a4"):
             cmd = ["gs", "-q", "-dSAFER"]
         else:
             cmd = [GPCL, "-q"]
-        cmd += ["-dNOPAUSE", "-dBATCH", "-sDEVICE=png16m", f"-r{dpi * 3}", f"-sOutputFile={d}/p%03d.png", src]
+        cmd += ["-dNOPAUSE", "-dBATCH", "-sDEVICE=png16m", f"-r{native}", f"-sOutputFile={d}/p%03d.png", src]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode or "rror" in r.stdout + r.stderr:
             raise SystemExit(f"{cmd[0]} could not read the output: {r.stdout[-500:]} {r.stderr[-500:]}")
         # Drawn larger and then shrunk, so that printer dots become grey instead of random black and white.
         big = [Image.open(os.path.join(d, f)).convert("RGB") for f in sorted(os.listdir(d)) if f.endswith(".png")]
-        return [i.resize((round(i.width / 3), round(i.height / 3)), Image.BOX) for i in big]
+        return [i.resize((round(i.width * dpi / native), round(i.height * dpi / native)), Image.BOX) for i in big]
 
 
 def escpos(data):
@@ -93,10 +93,22 @@ def brother(data, dpi, paper):
 
 
 def original(pdf, dpi=100, mono=True):
+    """The page as drawn by Ghostscript and by Poppler. They differ a little in how thick text is and how colours
+    become grey, and a client may use either, so a print has to match one of the two."""
+    out = []
     with tempfile.TemporaryDirectory() as d:
-        subprocess.run(["pdftoppm", "-r", str(dpi), "-png", pdf, d + "/p"], check=True)
-        imgs = [Image.open(os.path.join(d, f)).convert("RGB") for f in sorted(os.listdir(d))]
-    return [i.convert("L").convert("RGB") if mono else i for i in imgs]
+        subprocess.run(["pdftoppm", "-r", str(dpi * 3), "-aa", "no", "-aaVector", "no", "-png", pdf, d + "/p"], check=True)
+        subprocess.run(["pdftoppm", "-r", str(dpi * 3), "-png", pdf, d + "/s"], check=True)  # smooth edges, like finer dots
+        subprocess.run(["gs", "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-sDEVICE=" + ("pnggray" if mono else "png16m"), f"-r{dpi * 3}", f"-sOutputFile={d}/g%03d.png", pdf], check=True)
+        for kind in "psg":
+            imgs = [Image.open(os.path.join(d, f)) for f in sorted(os.listdir(d)) if f[0] == kind]
+            if mono: imgs = [i.convert("L") for i in imgs]
+            out.append([i.convert("RGB").resize((round(i.width / 3), round(i.height / 3)), Image.BOX) for i in imgs])
+    return list(zip(*out))
+
+
+def closest(wanted, got):
+    return min(difference(w, got) for w in wanted)
 
 
 def difference(a, b, blur=3.0, edge=0.045):
@@ -117,7 +129,7 @@ if __name__ == "__main__":
     got, want = pages(data, language, 100, paper), original(pdf, 100, mono)
     if len(got) != len(want): raise SystemExit(f"FAIL {len(got)} pages printed, {len(want)} expected")
     for i, (g, w) in enumerate(zip(got, want)):
-        mean, worst = difference(w, g)
+        mean, worst = closest(w, g)
         if os.environ.get("KEEP"): g.save(f"{os.environ['KEEP']}-{i + 1}.png")
         print(f"page {i + 1}: mean difference {mean:.2f}, worst {worst}")
         if mean > 3.0 or worst > 60: raise SystemExit("FAIL the printed page does not match the original")

@@ -201,10 +201,11 @@ class IppService(private val queue: PrintQueue, private val host: Host) {
             return answer(Status.ATTRIBUTES_NOT_SUPPORTED, "This which-jobs value is not supported").also { it.groups += Group(Tag.UNSUPPORTED_GROUP, mutableListOf(Attr("which-jobs", Tag.KEYWORD, which))) }
         }
         val mine = r.op("my-jobs")?.bool == true
+        val user = r.op("requesting-user-name")?.string
         val ids = r.op("job-ids")?.values?.mapNotNull { it.v as? Int }
         val limit = r.op("limit")?.int?.coerceAtLeast(1) ?: Int.MAX_VALUE
         val wanted = requested(r).ifEmpty { listOf("job-uri", "job-id") }
-        val jobs = queue.list().filter { if (ids != null) it.id in ids else it.state.finished == (which == "completed") && (!mine || it.client == client) }
+        val jobs = queue.list().filter { if (ids != null) it.id in ids else it.state.finished == (which == "completed") && (!mine || it.client == client && (user == null || it.user == user)) }
         return answer(Status.OK, null).also { m -> (if (which == "completed") jobs.reversed() else jobs).take(limit).forEach { m.groups += jobGroup(it, client, o, wanted) } }
     }
 

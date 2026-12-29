@@ -75,7 +75,7 @@ object Description {
         val dpi = Resolution(a.clientDpi, a.clientDpi)
         val deviceId = "MFG:${a.makeAndModel.substringBefore(' ').filter(Char::isLetterOrDigit).ifEmpty { "Phone" }};MDL:${a.makeAndModel.replace(Regex("[;:,]"), " ")};CMD:PDF,PWGRaster,AppleRaster,JPEG,PNG;"
 
-        return listOf(
+        return listOfNotNull(
             // Who and where
             u("printer-uri-supported", o.ipp), k("uri-security-supported", "none"), k("uri-authentication-supported", "none"),
             Attr("printer-name", Tag.NAME, name), t("printer-info", name), t("printer-location", location),
@@ -108,7 +108,6 @@ object Description {
             k("which-jobs-supported", "completed", "not-completed"), b("job-ids-supported", true), b("preferred-attributes-supported", false),
             k("printer-get-attributes-supported", "document-format"),
             k("identify-actions-supported", "display", "sound"), k("identify-actions-default", "display"),
-            k("printer-mandatory-job-attributes", "none"),
             k("job-creation-attributes-supported", "copies", "ipp-attribute-fidelity", "job-name", "media", "media-col", "multiple-document-handling", "orientation-requested",
                 "output-bin", "overrides", "page-ranges", "print-color-mode", "print-content-optimize", "print-quality", "print-rendering-intent", "print-scaling", "printer-resolution", "sides"),
 
@@ -125,10 +124,10 @@ object Description {
             k("pwg-raster-document-sheet-back", "normal"),
 
             // Choices in the print dialog
-            b("color-supported", a.colour), i("pages-per-minute", 10), Attr("copies-supported", Tag.RANGE, IntRangeValue(1, MAX_COPIES)), i("copies-default", 1),
+            b("color-supported", a.colour), i("pages-per-minute", 10), if (a.colour) i("pages-per-minute-color", 5) else null, Attr("copies-supported", Tag.RANGE, IntRangeValue(1, MAX_COPIES)), i("copies-default", 1),
             b("page-ranges-supported", true), k("overrides-supported", "document-number", "pages"),
             k("sides-supported", sides), k("sides-default", "one-sided"),
-            k("print-color-mode-supported", colours), k("print-color-mode-default", "auto"),
+            k("print-color-mode-supported", colours), k("print-color-mode-default", if (a.colour) "color" else "monochrome"),
             e("print-quality-supported", 3, 4, 5), e("print-quality-default", 4),
             Attr("printer-resolution-supported", Tag.RESOLUTION, dpi), Attr("printer-resolution-default", Tag.RESOLUTION, dpi),
             k("print-scaling-supported", "auto", "auto-fit", "fill", "fit", "none"), k("print-scaling-default", "auto"),

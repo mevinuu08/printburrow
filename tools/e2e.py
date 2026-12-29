@@ -2,7 +2,7 @@
 """End to end: a real CUPS computer (in a container) finds the server, prints, and the paper is compared with the original.
 
 Needs docker, ghostscript, pdftoppm, and GPCL6 pointing at a gpcl6 program. Builds nothing itself:
-  ./gradlew :sim:installDist && docker build -t pps-client tools/client
+  ./gradlew :sim:installDist && docker build -t pps-client tools/client && docker build -t pps-server -f tools/client/Dockerfile.server tools/client
 """
 import os, queue, re, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -12,8 +12,9 @@ import paper
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "out", "e2e")
 CLIENT = "pps-e2e"
-HOST = "172.17.0.1"
-DOCS = "/usr/share/cups/ipptool"
+SERVER = "pps-e2e-server"
+HOST = None  # the server container's address
+DOCS = "/documents"
 results = []
 
 
@@ -31,7 +32,8 @@ class Server:
     def __init__(self, name, port, *args):
         self.name, self.port, self.dir = name, port, os.path.join(OUT, name)
         os.makedirs(self.dir, exist_ok=True)
-        self.p = subprocess.Popen([ROOT + "/sim/build/install/sim/bin/sim", "--out", self.dir, "--name", name, "--port", str(port), "--nic", "docker0",
+        self.p = subprocess.Popen(["docker", "exec", "-i", "--user", f"{os.getuid()}:{os.getgid()}", SERVER, "java", "-Xmx512m", "-cp", "/sim/lib/*", "phoneprint.sim.MainKt",
+                                   "--out", "/out/" + name, "--name", name, "--port", str(port), "--nic", "eth0",
                                    "--host", "pps-" + name.lower(), "--uuid", f"0f6a2c1e-7a54-4b7e-9d3c-{port:012d}", *args],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         self.lines = queue.Queue()
@@ -66,7 +68,9 @@ class Server:
         with open(self.dir + "/printer.bin", "rb") as f: data = f.read()
         return data
 
-    def stop(self): self.p.stdin.close(); self.p.kill()
+    def stop(self):
+        try: self.say("quit"); self.p.wait(5)
+        except Exception: self.p.kill()
 
 
 # name, language, extra settings, what CUPS is made to send, document, paper, colour
@@ -92,19 +96,21 @@ def print_one(i, spec):
             if found: break
         report(f"{name}: found on the network", f";{s.port};" in found, "" if found else "not found")
         # CUPS reads the printer's description and makes its own settings from it. Then all formats but one are removed.
-        code, text = sh(f"""lpadmin -p {name} -E -v '{s.uri}' -m everywhere 2>&1 && cd /etc/cups/ppd &&
-            grep cupsFilter2 {name}.ppd | grep -q '{fmt}' && sed -i '/^\\*cupsFilter2/{{/{fmt.replace("/", ".")}/!d}}' {name}.ppd && lpadmin -p {name} -P {name}.ppd 2>&1; echo $?""")
+        # CUPS prefers PDF, so the format lines are replaced to make it draw and send the one being tested.
+        rule = "application/vnd.cups-pdf application/pdf 0 -" if fmt.endswith("pdf") else f"{fmt} {fmt} 0 -"
+        code, text = sh(f"""cd /etc/cups/ppd; lpadmin -p {name} -E -v '{s.uri}' -m everywhere 2>/dev/null; sed -i '/^\\*cupsFilter2/d; /^\\*APPrinterPreset/,/^\\*End/d' {name}.ppd &&
+            echo '*cupsFilter2: "{rule}"' >> {name}.ppd && lpadmin -p {name} -P {name}.ppd 2>&1; echo $?""")
         if not text.strip().endswith("0"): report(f"{name}: set up in CUPS", False, text); return
         side = "-o sides=two-sided-long-edge" if "--duplex" in args else ""
-        code, text = sh(f"lp -d {name} -o media={'A4' if size == 'a4' else 'Letter'} {side} -o print-color-mode={'color' if colour else 'monochrome'} {DOCS}/{doc}.pdf")
+        code, text = sh(f"lp -d {name} -o media={'A4' if size == 'a4' else 'Letter'} {side} -o ColorModel={'RGB' if colour else 'Gray'} {DOCS}/{doc}.pdf")
         if code: report(f"{name}: accepted", False, text); return
         jobs = s.wait_done(1)
         state, pages, _ = jobs[1]
         report(f"{name}: job finished", state == "DONE", f"{state}, {pages} pages")
-        got = paper.pages(s.take(), language, 100, size)
-        want = paper.original(f"{OUT}/{doc}.pdf", 100, not colour)
+        got = paper.pages(s.take(), language, 100, size, 600 if "--fine" in args else 300)
+        want = paper.original(f"{ROOT}/tools/documents/{doc}.pdf", 100, not colour)
         if len(got) != len(want): report(f"{name}: page count", False, f"{len(got)} instead of {len(want)}"); return
-        diffs = [paper.difference(w, g) for w, g in zip(want, got)]
+        diffs = [paper.closest(w, g) for w, g in zip(want, got)]
         for n, g in enumerate(got): g.save(f"{s.dir}/page{n + 1}.png")
         ok = all(m < 3.0 and x < 70 for m, x in diffs)
         report(f"{name}: {fmt} to {language}, {size}, paper matches the original", ok, " ".join(f"{m:.2f}/{x}" for m, x in diffs))
@@ -131,17 +137,23 @@ def conformance(test, port):
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    subprocess.run(["docker", "rm", "-f", CLIENT], capture_output=True)
-    subprocess.run(["docker", "run", "-d", "--rm", "--name", CLIENT, "pps-client"], check=True, capture_output=True)
+    global HOST
+    subprocess.run(["docker", "rm", "-f", CLIENT, SERVER], capture_output=True)
+    subprocess.run(["docker", "run", "-d", "--rm", "--name", SERVER, "-v", f"{ROOT}/sim/build/install/sim:/sim:ro", "-v", f"{OUT}:/out", "pps-server"], check=True, capture_output=True)
+    HOST = subprocess.run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", SERVER], capture_output=True, text=True).stdout.strip()
+    subprocess.run(["docker", "run", "-d", "--rm", "--name", CLIENT, "-v", f"{ROOT}/tools/documents:{DOCS}:ro", "-v", f"{ROOT}/out/samples:/samples:ro", "pps-client"], check=True, capture_output=True)
     try:
-        for d in ("document-a4", "document-letter"): subprocess.run(["docker", "cp", "-q", f"{CLIENT}:{DOCS}/{d}.pdf", OUT], check=True)
+        # The standard's own sample pages, if they were downloaded (see tools/README.md). And one test in CUPS asks for
+        # "all" attributes but then expects only one, so it is corrected to ask for that one.
+        sh(f"""cd /usr/share/cups/ipptool; cp {DOCS}/* .; cp -r /samples/pwg-raster-samples-300dpi* . 2>/dev/null
+            sed -i "/requested-attributes='media-col-database'/,/STATUS/s/requested-attributes 'all'/requested-attributes media-col-database/" get-printer-attributes-suite.test; sed -i "s/color.jpg-4x6-/color-4x6-/; s/gray.jpg-4x6-/gray-4x6-/" ipp-everywhere.test""")
         with ThreadPoolExecutor(4) as pool:
             only = sys.argv[1:]
             work = [pool.submit(print_one, i, p) for i, p in enumerate(PRINTS) if not only or p[0] in only]
             work += [pool.submit(conformance, t, 8660 + i) for i, t in enumerate(["ipp-1.1", "ipp-2.0", "ipp-everywhere", "get-printer-attributes-suite"]) if not only or t in only]
             for w in work: w.result()
     finally:
-        subprocess.run(["docker", "rm", "-f", CLIENT], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", CLIENT, SERVER], capture_output=True)
     print(f"{sum(results)} of {len(results)} checks passed")
     sys.exit(0 if results and all(results) else 1)
 

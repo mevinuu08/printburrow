@@ -1,0 +1,4 @@
+# Stands in for the phone: just Java, to run the simulator on its own network address.
+FROM debian:trixie-slim
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openjdk-21-jre-headless fontconfig fonts-liberation >/dev/null && rm -rf /var/lib/apt/lists/*
+CMD ["sleep", "infinity"]
