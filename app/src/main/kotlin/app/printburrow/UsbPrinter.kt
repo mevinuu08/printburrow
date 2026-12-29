@@ -17,7 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** A printer on the USB cable, spoken to as the USB printer class describes. */
 class UsbPrinter private constructor(val device: UsbDevice, private val connection: UsbDeviceConnection, private val face: UsbInterface, private val out: UsbEndpoint) : PrinterLink {
-    @Volatile private var gone = false
+    /** Not usable any more. Usually the cable was pulled, but some printers just stop answering. */
+    @Volatile var gone = false; private set
     override var id: DeviceId = readId(); private set
     /** Asks again, for printers whose answer changes. */
     fun askAgain(): DeviceId { if (!gone) id = readId(); return id }
@@ -49,7 +50,7 @@ class UsbPrinter private constructor(val device: UsbDevice, private val connecti
     @Synchronized
     override fun write(data: ByteArray, length: Int, cancelled: () -> Boolean) {
         val request = UsbRequest()
-        if (gone || !request.initialize(connection, out)) throw PrinterGoneException()
+        if (gone || !request.initialize(connection, out)) { gone = true; throw PrinterGoneException() }
         val waiting = AtomicBoolean(true)
         val watch = Thread({
             try { while (waiting.get()) { Thread.sleep(200); if (waiting.get() && (gone || cancelled())) request.cancel() } } catch (e: InterruptedException) { }
@@ -69,7 +70,7 @@ class UsbPrinter private constructor(val device: UsbDevice, private val connecti
                 if (cancelled()) return
                 if (gone) throw PrinterGoneException()
                 // The printer said no. Clear its "halt" flag and try again a few times.
-                if (++refused > 10) { if (status() == null) throw PrinterGoneException() else throw IOException("The printer does not accept data") }
+                if (++refused > 10) { if (status() == null) { gone = true; throw PrinterGoneException() } else throw IOException("The printer does not accept data") }
                 connection.controlTransfer(0x02, 1, 0, out.address, null, 0, 1000)
                 Thread.sleep(150)
             }

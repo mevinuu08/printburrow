@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """The real app on a real Android system, with a pretend printer on its USB port and a real CUPS computer printing to it.
 
-  python3 tools/phone_test.py ADB_SERIAL [PACKAGE] [--restart "command that restarts the phone"]
+  python3 tools/phone_test.py ADB_SERIAL [PACKAGE] [--restart "command that restarts the phone"] [--hp | --extra]
+
+--hp: instead of the usual printer, one like small HP lasers: first a disc, then a printer that waits for its start-up file.
+--extra: asking before a new device may print, and printing a file from the phone itself.
 
 Needs adb, docker (image pps-client), sudo for the USB port ("modprobe vhci-hcd" first), and GPCL6 pointing at gpcl6.
-The Android must share this computer's /dev/bus/usb, as a redroid container can. The app must be installed.
+Only one Android at a time may see the printer. It must share this computer's /dev/bus/usb, as a redroid container can. The app must be installed.
 """
 import json, os, re, subprocess, sys, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
@@ -12,8 +15,9 @@ sys.path.insert(0, HERE + "/check")
 import paper
 SERIAL = sys.argv[1]
 PKG = sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith("--") else "app.printburrow"
+HP = "--hp" in sys.argv; EXTRA = "--extra" in sys.argv
 RESTART = sys.argv[sys.argv.index("--restart") + 1] if "--restart" in sys.argv else None
-TAG = re.sub(r"\W", "", SERIAL); OUT = f"{ROOT}/out/phone-{TAG}"; CLIENT = "pps-phone-" + TAG
+TAG = re.sub(r"\W", "", SERIAL); OUT = f"{ROOT}/out/phone-{TAG}" + ("-hp" if HP else "-extra" if EXTRA else ""); CLIENT = "pps-phone-" + TAG
 IP = SERIAL.split(":")[0]; URL = f"http://{IP}:8631"
 results = []
 
@@ -26,9 +30,12 @@ def sh(c, t=60):
 def shot(name): open(f"{OUT}/{name}.png", "wb").write(subprocess.run(["adb", "-s", SERIAL, "exec-out", "screencap", "-p"], capture_output=True).stdout)
 def nodes():
     shell("uiautomator dump /sdcard/u.xml >/dev/null 2>&1"); return re.findall(r"<node [^>]*>", shell("cat /sdcard/u.xml"))
-def tap(*words, wait=6):
-    end = time.time() + wait
+def tap(*words, wait=6, scroll=False):
+    end = time.time() + wait + (10 if scroll else 0); first = True
     while time.time() < end:
+        if scroll and not first:
+            w, h = map(int, re.findall(r"(\d+)x(\d+)", shell("wm size"))[-1]); shell(f"input swipe {w // 2} {h * 7 // 10} {w // 2} {h * 4 // 10} 400"); time.sleep(0.4)
+        first = False
         for n in nodes():
             for a in ("text", "content-desc"):
                 m = re.search(rf' {a}="([^"]*)"', n)
@@ -50,9 +57,9 @@ def status():
 def newest(): return (status()["jobs"] or [{"id": 0, "state": "", "open": False}])[0]
 
 class Usb:
-    def __init__(self):
-        self.n = 1; self.lines = []
-        self.p = subprocess.Popen(["sudo", sys.executable, HERE + "/usb/fake_usb_printer.py", OUT], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    def __init__(self, *more, language="PCL5"):
+        self.language = language; self.n = 1; self.lines = []
+        self.p = subprocess.Popen(["sudo", sys.executable, HERE + "/usb/fake_usb_printer.py", OUT, *more], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         threading.Thread(target=lambda: [self.lines.append(l.strip()) for l in self.p.stdout], daemon=True).start()
         until("USB printer", lambda: any("PLUGGED" in l for l in self.lines), 10)
     def say(self, s):
@@ -61,8 +68,9 @@ class Usb:
         if s == "plug": self.n += 1
         return self.lines[-1]
     def data(self): return open(f"{OUT}/usb-{self.n}.bin", "rb").read()
+    def printed_nothing(self): return len(self.data()) == self.at
     def mark(self): self.at = len(self.data())
-    def printed(self): return paper.pages(self.data()[self.at:], "PCL5", 100, "a4", 300)
+    def printed(self): return paper.pages(self.data()[self.at:], self.language, 100, "a4", 300)
 
 def queue(name, fmt):
     rule = "application/vnd.cups-pdf application/pdf 0 -" if fmt.endswith("pdf") else f"{fmt} {fmt} 0 -"
@@ -93,8 +101,8 @@ def main():
     shell(f"am start -n {PKG}/app.printburrow.MainActivity")
     until("server", lambda: status()["state"].startswith("The printer is not plugged in"), 30)
     report("before the cable: waits for a printer", True); shot("1-no-printer")
-    usb = Usb()
-    try: run(usb)
+    usb = Usb("MFG:Hewlett-Packard;MDL:HP LaserJet 1020;CMD:ACL;CLS:PRINTER;", "--disc", "--asleep", language="HPZJS") if HP else Usb()
+    try: (run_hp if HP else run_extra if EXTRA else run)(usb)
     finally:
         try: usb.p.stdin.write("quit\n"); usb.p.stdin.flush(); usb.p.wait(5)
         except Exception: pass
@@ -103,12 +111,58 @@ def main():
         crash = [l for l in log.splitlines() if "FATAL EXCEPTION" in l or f"Process: {PKG}" in l or "ANR in " + PKG in l]
         report("no crash in the phone's log", not crash, crash[:3])
 
-def run(usb):
+def allow(name):
     # Android's own window: always use this app for this printer.
-    tap("Always open Printburrow when LaserPrinter 4 is connected", "Use by default for this USB device", "Always open*", "Use by default*"); tap("OK", "Ok")
+    return tap(f"Always open Printburrow when {name} is connected", "Use by default for this USB device", "Always open*", "Use by default*") and tap("OK", "Ok")
+
+def run_hp(usb):
+    # Android may remember its "always" from an earlier run.
+    until("a printer", lambda: any("as a printer" in l for l in usb.lines) or allow("HP LaserJet 1020") and False, 30); usb.n = 2
+    report("told the disc to be a printer", True)
+    # On some Androids "always" for the disc also counts for the printer.
+    until("the question about the file", lambda: "needs a file" in status()["state"] or allow("HP LaserJet 1020") and False, 30)
+    report("says that a file is missing", True); time.sleep(1); shot("1-file")
+    body = b"\x7fELF" + bytes((i * 7) & 255 for i in range(120000)); open(OUT + "/sihp1020.img", "wb").write(body); open(OUT + "/sihp1018.img", "wb").write(body)
+    for f in ("sihp1018.img", "sihp1020.img"): adb("push", f"{OUT}/{f}", "/sdcard/Download/" + f)
+    for f in ("sihp1018.img", "sihp1020.img"): shell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/" + f)
+    for f in ("sihp1018.img", "sihp1020.img"):
+        tap("Choose the file", scroll=True); time.sleep(1.5)
+        picked = tap(f, wait=4) or tap("Show roots") and tap("Downloads", "Download") and tap(f)
+        if not picked: report("choosing " + f, False)
+        time.sleep(1)
+        if f == "sihp1018.img": shot("2-wrong-file"); report("the file for another model is refused", picked and "needs a file" in status()["state"] and not any("AWAKE" in l for l in usb.lines))
+    until("ready", lambda: status()["state"] == "Ready", 30); got = open(f"{OUT}/usb-2-start.bin", "rb").read()
+    report("the printer got its file, unchanged", got[29:-4] == body and len(got) == len(body) + 33, len(got) - len(body)); shot("3-ready")
+    report("paper set to A4", tap("Settings", scroll=True) and tap("A4", scroll=True)); shell("input keyevent BACK"); time.sleep(0.5)
+    ok = queue("hp", "image/urf"); usb.mark(); s = done(cups("hp")); report("printing", ok and s == "Printed, 4 pages", s); compare("on paper", usb, "document-a4")
+    usb.say("unplug"); until("unplugged", lambda: "not plugged" in status()["state"]); usb.say("plug")
+    until("ready", lambda: status()["state"] == "Ready", 40); report("switched on again: gets its file by itself", True)
+    usb.mark(); s = done(cups("hp")); compare("on paper again", usb, "document-a4")
+
+def run_extra(usb):
+    until("ready", lambda: status()["state"] == "Ready" or allow("LaserPrinter 4") and False, 30)
+    report("paper set to A4", tap("Settings", scroll=True) and tap("A4", scroll=True)); shell("input keyevent BACK"); time.sleep(0.5)
+    ok = queue("pwg", "image/pwg-raster")
+    report("switched on: ask me first", tap("Ask me first", scroll=True)); time.sleep(1)
+    shell("input keyevent HOME"); usb.mark(); i = cups("pwg"); time.sleep(3)
+    s = job(i); report("a new device has to wait", s["open"] and usb.printed_nothing(), s["state"]); shell("cmd statusbar expand-notifications"); time.sleep(1); shot("1-notification")
+    report("allowed from the notification", tap("Allow", "ALLOW")); shell("cmd statusbar collapse")
+    s = done(i); report("then it prints", ok and s == "Printed, 4 pages", f"{ok} {s}"); compare("on paper", usb, "document-a4")
+    s = done(cups("pwg")); report("the next one prints without asking", s == "Printed, 4 pages", s)
+    shell(f"am start -n {PKG}/app.printburrow.MainActivity"); time.sleep(1)
+    adb("push", HERE + "/documents/document-a4.pdf", "/sdcard/Download/letter-to-print.pdf"); shell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/letter-to-print.pdf")
+    tap("Print a file", scroll=True); time.sleep(1.5); picked = tap("letter-to-print.pdf", wait=4) or tap("Show roots") and tap("Downloads", "Download") and tap("letter-to-print.pdf")
+    time.sleep(1); shot("2-print-here"); usb.mark(); report("a file chosen on the phone", picked and tap("Print"))
+    # Other devices do not get to see this document, so wait until the printer has been quiet for a while.
+    until("something for the printer", lambda: not usb.printed_nothing(), 30); size = -1
+    while size != len(usb.data()): size = len(usb.data()); time.sleep(4)
+    compare("the phone's own file on paper", usb, "document-a4")
+
+def run(usb):
+    allow("LaserPrinter 4")
     until("ready", lambda: status()["state"] == "Ready", 15)
     report("printer plugged in and allowed", True); time.sleep(1); shot("2-ready")
-    tap("Settings"); tap("A4"); shot("3-settings"); shell("input keyevent BACK"); time.sleep(0.5)
+    report("paper set to A4", tap("Settings", scroll=True) and tap("A4", scroll=True)); shot("3-settings"); shell("input keyevent BACK"); time.sleep(0.5)
     found = ""
     for _ in range(5):
         found = sh("timeout 8 avahi-browse -rtp _universal._sub._ipp._tcp | grep '^=.*IPv4.*;8631;'")

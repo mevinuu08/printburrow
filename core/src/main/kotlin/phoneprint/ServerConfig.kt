@@ -24,7 +24,8 @@ data class ServerConfig(
     val headDots: Int = 576,
     val cut: Boolean = true,
     val access: Access = Access.EVERYONE,
-    val allowedClients: Set<String> = emptySet(),
+    /** Address of each allowed device, and when it last printed. */
+    val allowedClients: Map<String, Long> = emptyMap(),
     val webPrinting: Boolean = true,
     val maxMegabytes: Int = 200,
 )

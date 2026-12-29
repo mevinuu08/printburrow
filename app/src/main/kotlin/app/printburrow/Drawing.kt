@@ -19,8 +19,10 @@ import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteException
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructPollfd
 import phoneprint.job.Format
 import phoneprint.job.RenderTarget
 import phoneprint.job.Renderer
@@ -52,6 +54,8 @@ private const val MARK_PAGE = 1
 private const val MARK_END = 0
 private const val MARK_ERROR = 2
 private const val MARK_COUNT = 3
+private const val PAGE_NS = 180_000_000_000L
+private const val ALL_NS = 2 * 3600_000_000_000L
 
 /** The side of the app: asks for a drawing and reads the rows. */
 class SafeRenderer(private val context: Context) : Renderer {
@@ -61,7 +65,11 @@ class SafeRenderer(private val context: Context) : Renderer {
         private val ready = CountDownLatch(1)
         @Volatile private var binder: IBinder? = null
         @Volatile private var closed = false
+        /** How long the drawing process has kept us waiting: for this page, and for the whole document. */
         @Volatile private var busySince = 0L
+        @Volatile private var pageTime = 0L
+        @Volatile private var allTime = 0L
+        @Volatile private var over = false
         private var input: DataInputStream? = null
         private var page: RemotePage? = null
         override var count: Int? = null; private set
@@ -81,7 +89,7 @@ class SafeRenderer(private val context: Context) : Renderer {
                         ask.writeIntArray(target.pages.flatMap { listOf(it.first, it.last) }.toIntArray())
                         binder!!.transact(OPEN, ask, answer, 0)
                         val pipe = ParcelFileDescriptor.CREATOR.createFromParcel(answer)
-                        input = DataInputStream(ParcelFileDescriptor.AutoCloseInputStream(pipe).buffered(256 * 1024))
+                        input = DataInputStream(Pipe(pipe).buffered(256 * 1024))
                     } finally { ask.recycle(); answer.recycle() }
                 }
                 Thread(::watch, "drawing-watch").apply { isDaemon = true }.start()
@@ -93,8 +101,25 @@ class SafeRenderer(private val context: Context) : Renderer {
             while (!closed) {
                 Thread.sleep(1000)
                 val since = busySince
-                if (since != 0L && System.nanoTime() - since > 120_000_000_000L) return end()
+                val now = if (since == 0L) 0L else System.nanoTime() - since
+                if (pageTime + now > PAGE_NS || allTime + now > ALL_NS) { over = true; return end() }
             }
+        }
+
+        /** Never waits in the system for a process that may have been taken over and just does not answer. */
+        private inner class Pipe(private val pipe: ParcelFileDescriptor) : java.io.InputStream() {
+            private val poll = arrayOf(StructPollfd().apply { fd = pipe.fileDescriptor; events = OsConstants.POLLIN.toShort() })
+            private val one = ByteArray(1)
+            override fun read() = if (read(one, 0, 1) < 1) -1 else one[0].toInt() and 255
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                try {
+                    while (true) {
+                        if (over || closed) throw IOException("too slow")
+                        if (Os.poll(poll, 1000) > 0) return Os.read(pipe.fileDescriptor, b, off, len).let { if (it == 0) -1 else it }
+                    }
+                } catch (e: ErrnoException) { throw IOException(e) }
+            }
+            override fun close() = pipe.close()
         }
 
         private fun <T> read(block: (DataInputStream) -> T): T {
@@ -102,11 +127,12 @@ class SafeRenderer(private val context: Context) : Renderer {
             try { return block(input!!) }
             catch (e: DocumentException) { throw e }
             catch (e: IOException) { throw DocumentException("This document is damaged, or too complex for this phone") }
-            finally { busySince = 0 }
+            finally { val t = System.nanoTime() - busySince; pageTime += t; allTime += t; busySince = 0 }
         }
 
         override fun next(): Page? {
             page?.skipRest()
+            pageTime = 0
             return read { d ->
                 when (d.readInt()) {
                     MARK_COUNT -> { count = d.readInt(); if (d.readInt() == MARK_PAGE) incoming(d) else throw IOException("page") }

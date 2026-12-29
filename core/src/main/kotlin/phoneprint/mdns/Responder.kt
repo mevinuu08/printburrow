@@ -31,6 +31,8 @@ class Responder(
     private val txt: () -> List<Pair<String, String>>,
     private val onName: (String) -> Unit = {},
     private val log: (String) -> Unit = {},
+    /** Questions from outside the home network get no answer. */
+    private val near: (InetAddress) -> Boolean = { true },
 ) {
     private val service = listOf("_ipp", "_tcp", "local")
     private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "mdns-timer").apply { isDaemon = true } }
@@ -67,6 +69,7 @@ class Responder(
             while (!socket.isClosed) {
                 val p = DatagramPacket(buffer, buffer.size)
                 try { socket.receive(p) } catch (e: IOException) { if (socket.isClosed || closed) break; Thread.sleep(200); continue }
+                if (!near(p.address)) continue
                 try { receive(this, Packet.decode(p.data, p.length), p.socketAddress as InetSocketAddress) } catch (e: IOException) { } catch (e: RuntimeException) { log("mdns: $e") }
             }
         }, "mdns").apply { isDaemon = true }.start()

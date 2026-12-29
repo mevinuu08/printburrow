@@ -56,6 +56,21 @@ class HttpServer(
     }
     @Volatile private var socket: ServerSocket? = null
 
+    /** When a connection must be done with what it is doing now, and otherwise is closed. The waiting time of a socket
+     * is only about the next byte, so without this a few slow devices could keep everybody else out. */
+    private val deadlines = java.util.concurrent.ConcurrentHashMap<Socket, () -> Boolean>()
+    internal var headerSeconds = 20
+    internal var answerSeconds = 40
+    internal var bodySeconds = 120
+    private fun within(client: Socket, seconds: Int) { val end = System.nanoTime() + seconds * 1_000_000_000L; deadlines[client] = { System.nanoTime() - end > 0 } }
+
+    private fun watch(server: ServerSocket) {
+        while (!server.isClosed) {
+            Thread.sleep(1000)
+            for ((client, late) in deadlines) if (late()) { deadlines.remove(client); log("http: ${client.inetAddress} was too slow"); client.closeQuietly() }
+        }
+    }
+
     val boundPort: Int get() = socket?.localPort ?: port
 
     @Throws(IOException::class)
@@ -70,6 +85,7 @@ class HttpServer(
         }
         socket = s
         Thread({ accept(s) }, "http-accept").apply { isDaemon = true }.start()
+        Thread({ watch(s) }, "http-watch").apply { isDaemon = true }.start()
     }
 
     fun stop() {
@@ -92,7 +108,7 @@ class HttpServer(
             try {
                 pool.execute {
                     try { serve(client) } catch (e: IOException) { /* The client went away. */ } catch (e: RuntimeException) { log("http: $e") }
-                    finally { client.closeQuietly(); open -= client; leave(address) }
+                    finally { deadlines.remove(client); client.closeQuietly(); open -= client; leave(address) }
                 }
             } catch (e: java.util.concurrent.RejectedExecutionException) {
                 client.closeQuietly(); open -= client; leave(address)
@@ -116,6 +132,9 @@ class HttpServer(
         val input = BufferedInputStream(client.getInputStream(), 32 * 1024)
         val out = client.getOutputStream()
         while (true) {
+            deadlines.remove(client)
+            input.mark(1); if (input.read() < 0) return; input.reset()
+            within(client, headerSeconds)
             val line = readLine(input, 4096, eofOk = true) ?: return
             if (line.isEmpty()) continue
             val parts = line.split(' ')
@@ -142,6 +161,9 @@ class HttpServer(
             val path = parts[1].let { if (it.startsWith("http://")) "/" + it.substring(7).substringAfter('/', "") else it }
             val head = parts[0] == "HEAD"
             val request = Request(if (head) "GET" else parts[0], path, headers, body, client.inetAddress, client.localAddress, client.localPort)
+            val began = System.nanoTime()
+            // Slow is fine, a phone may still be drawing the next page. Next to nothing for minutes is not.
+            deadlines[client] = { val s = (System.nanoTime() - began) / 1_000_000_000L; !body.finished && s > bodySeconds && body.count / s < BODY_BYTES_PER_S }
             val response = try {
                 handler(request)
             } catch (e: IOException) {
@@ -154,6 +176,7 @@ class HttpServer(
             val unread = !body.finished && !(expects && !continued)
             var close = parts[2] == "HTTP/1.0" || headers["connection"]?.lowercase()?.contains("close") == true || (expects && !continued)
             if (unread && !body.drain(MAX_DRAIN)) close = true
+            within(client, answerSeconds)
             write(out, response, close, head)
             if (close) {
                 try { client.shutdownOutput(); client.soTimeout = 500; body.drain(MAX_DRAIN) } catch (e: IOException) { }
@@ -175,6 +198,7 @@ class HttpServer(
 
     private abstract class Body : InputStream() {
         var onFirstRead: () -> Unit = {}
+        @Volatile var count = 0L; protected set
         abstract val finished: Boolean
         private val one = ByteArray(1)
         override fun read(): Int = if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 255
@@ -202,7 +226,7 @@ class HttpServer(
             onFirstRead()
             val n = input.read(b, off, minOf(len.toLong(), left).toInt())
             if (n < 0) throw EOFException("client disconnected")
-            left -= n
+            left -= n; count += n
             return n
         }
     }
@@ -230,7 +254,7 @@ class HttpServer(
             }
             val n = input.read(b, off, minOf(len.toLong(), left).toInt())
             if (n < 0) throw EOFException("client disconnected")
-            left -= n
+            left -= n; count += n
             return n
         }
     }
@@ -239,6 +263,7 @@ class HttpServer(
         const val MAX_CONNECTIONS = 24
         const val MAX_PER_CLIENT = 10
         private const val IDLE_MS = 30_000
+        private const val BODY_BYTES_PER_S = 200
         private const val MAX_DRAIN = 4L * 1024 * 1024
 
         private fun readLine(input: InputStream, max: Int, eofOk: Boolean = false): String? {

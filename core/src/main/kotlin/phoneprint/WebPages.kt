@@ -46,7 +46,7 @@ internal class WebPages(private val server: PrintServer, private val asset: (Str
         )
         return try {
             server.submit(q["name"] ?: "Document", "Web page", client, options, r.body)
-            Response.text(200, if (server.mustAsk(client)) "Sent. It prints after someone allows it on the phone." else if (server.printerId == null) "Sent. It prints when the printer is plugged in." else "Sent to the printer.")
+            Response.text(200, if (server.queue.list().any { it.client == client && it.state == phoneprint.job.JobState.HELD }) "Sent. It prints after someone allows it on the phone." else if (server.printerId == null) "Sent. It prints when the printer is plugged in." else "Sent to the printer.")
         } catch (e: IOException) {
             Response.text(415, e.message ?: "This file could not be printed")
         }

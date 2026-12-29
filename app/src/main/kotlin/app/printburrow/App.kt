@@ -47,6 +47,7 @@ class Hub private constructor(context: Context) {
             override fun askPermission(client: String, user: String) { main.post { service?.ask(client, user) } }
             override fun identify(message: String) { main.post { service?.identify(message) } }
             override fun log(text: String) { Log.i(TAG, text) }
+            override fun remember(config: phoneprint.ServerConfig) = settings.save(config)
         },
         ::icon,
     )
@@ -59,7 +60,18 @@ class Hub private constructor(context: Context) {
     fun listen(l: () -> Unit) { listeners += l }
     fun forget(l: () -> Unit) { listeners -= l }
 
-    fun cable(c: Cable, name: String = "") { if (c != cable || name != cableName) { cable = c; cableName = name; changed() } }
+    fun cable(c: Cable, name: String = "") { if (c != cable || name != cableName) {
+        cable = c; cableName = name
+        server.absent = when (c) {
+            Cable.NEEDS_PERMISSION -> "Someone has to allow the printer on the phone's screen"
+            Cable.STARTING -> "The printer is waking up"
+            Cable.NEEDS_FILE -> "The printer needs a file: look at the phone's screen"
+            Cable.DISC_MODE -> "The printer acts like a disc: look at the phone's screen"
+            Cable.CANNOT_OPEN -> "The phone cannot reach the printer"
+            else -> ""
+        }
+        changed()
+    } }
     fun network(problem: String) { if (problem != networkProblem) { networkProblem = problem; changed() } }
     fun running(on: Boolean) { running = on; changed() }
 
@@ -86,7 +98,7 @@ class Hub private constructor(context: Context) {
         service?.lookAgain()
     }
 
-    fun allow(client: String) { server.allow(client); settings.save(server.config); changed() }
+    fun allow(client: String) = synchronized(settings) { server.allow(client); settings.save(server.config); changed() }
 
     private fun icon(name: String): ByteArray? {
         val size = Regex("icon-(48|128|512)\\.png").matchEntire(name)?.groupValues?.get(1)?.toInt() ?: return null

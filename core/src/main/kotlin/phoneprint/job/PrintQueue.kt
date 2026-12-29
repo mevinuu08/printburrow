@@ -109,8 +109,11 @@ class PrintQueue(
     /** Makes a job without a document yet. */
     fun create(name: String, user: String, client: String, options: JobOptions, held: Boolean): Job {
         val job = synchronized(lock) {
+            expire()
             forgetOld()
-            val open = jobs.filter { !it.state.finished }
+            // Devices that nobody has allowed yet have a small space of their own, so they cannot keep the others out.
+            val open = jobs.filter { !it.state.finished && (it.state == JobState.HELD) == held }
+            if (held && (open.size >= MAX_HELD || open.count { it.client == client } >= MAX_HELD_PER_CLIENT)) throw RefusedException(true, "Too many documents are waiting for permission")
             if (open.size >= MAX_OPEN) throw RefusedException(true, "Too many documents are waiting")
             if (open.count { it.client == client } >= MAX_OPEN_PER_CLIENT) throw RefusedException(true, "Too many documents are waiting from this device")
             Job(nextId++, clean(name, "Document"), clean(user, "Someone"), client, options).also {
@@ -124,14 +127,17 @@ class PrintQueue(
     }
 
     /** Stores the document. When this returns the job can print by itself. */
-    fun receive(job: Job, input: InputStream) {
+    fun receive(job: Job, input: InputStream) = receive(job) { input }
+
+    /** [open] may fail, for example on something that was said to be compressed and is not. Then the job fails too. */
+    fun receive(job: Job, open: () -> InputStream) {
         val file = File(spool, UUID.randomUUID().toString())
         try {
             synchronized(lock) {
                 if (!job.incoming || job.file != null) throw RefusedException(false, "This job already has its document")
                 job.file = file
             }
-            job.bytes = copyLimited(input, file, maxBytes())
+            job.bytes = copyLimited(open(), file, maxBytes()) { spaceFor(job) }
             if (job.bytes == 0L) throw DocumentException("The document is empty")
             val head = ByteArray(1024)
             val n = file.inputStream().use { it.read(head) }
@@ -151,6 +157,13 @@ class PrintQueue(
             lock.notifyAll()
         }
         onChange()
+    }
+
+    /** Whether this job, with what has arrived of it, still fits next to the other waiting documents. */
+    private fun spaceFor(job: Job): Boolean {
+        val open = synchronized(lock) { jobs.filter { it.file != null } }
+        fun size(l: List<Job>) = l.sumOf { it.file?.length() ?: 0L }
+        return size(open) < MAX_SPOOL && (job.state != JobState.HELD || size(open.filter { it.state == JobState.HELD }) < MAX_HELD_SPOOL)
     }
 
     /** Lets held jobs from this device print. */
@@ -249,6 +262,8 @@ class PrintQueue(
         val target = RenderTarget(media, setup.colour, job.options.fill, job.options.pages)
         val out = LinkStream(job, printer.link)
         var started = false
+        var sheets = 0
+        var clean = false
         try {
             repeat(job.options.copies) {
                 if (job.cancelled) return
@@ -261,6 +276,7 @@ class PrintQueue(
                         // Nothing is sent before the first page is known to be readable.
                         if (number == 0) { driver.begin(out, setup); started = true }
                         number++
+                        if (++sheets > MAX_SHEETS) throw DocumentException("Stopped after $MAX_SHEETS pages")
                         if (number > Limits.MAX_PAGES) throw DocumentException("The document has more than ${Limits.MAX_PAGES} pages")
                         val fitted = FittedPage(page, media, setup.colour, job.options.fill && job.format != Format.PDF)
                         val guarded = Guarded(fitted, job)
@@ -273,11 +289,14 @@ class PrintQueue(
                     started = false
                 }
             }
+            clean = true
         } catch (e: DocumentException) {
-            if (started) try { driver.end(out, setup); out.flush() } catch (_: IOException) { }
+            if (started) try { driver.end(out, setup); out.flush() } catch (_: IOException) { started = false; throw e }
+            clean = true
             throw e
         } finally {
-            if (out.incomplete) printer.link.reset()
+            // Anything that ended half way: the next job must not be taken for the rest of this one.
+            if (out.incomplete || !clean && !job.cancelled) printer.link.reset()
         }
     }
 
@@ -355,6 +374,13 @@ class PrintQueue(
     companion object {
         const val MAX_OPEN = 30
         const val MAX_OPEN_PER_CLIENT = 10
+        const val MAX_HELD = 8
+        const val MAX_HELD_PER_CLIENT = 3
+        /** Copies of a long document count too. */
+        const val MAX_SHEETS = 1000
+        /** All waiting documents together, and those that still need permission. */
+        private const val MAX_SPOOL = 600L shl 20
+        private const val MAX_HELD_SPOOL = 100L shl 20
         private const val KEEP = 20
         private const val KEEP_MS = 24 * 3600_000L
         private const val GRACE_NS = 4_000_000_000L

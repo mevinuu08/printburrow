@@ -157,12 +157,10 @@ class IppService(private val queue: PrintQueue, private val host: Host) {
     }
 
     private fun receive(job: Job, r: Message, input: InputStream) {
-        val body = when (r.op("compression")?.string) {
-            "gzip" -> GZIPInputStream(input)
-            "deflate" -> InflaterInputStream(input, Inflater(true))
-            else -> input
-        }
-        try { queue.receive(job, body) } catch (e: TooLargeException) { throw e } catch (e: RefusedException) { throw e } catch (e: IOException) {
+        val compression = r.op("compression")?.string
+        try {
+            queue.receive(job) { when (compression) { "gzip" -> GZIPInputStream(input); "deflate" -> InflaterInputStream(input, Inflater(true)); else -> input } }
+        } catch (e: TooLargeException) { throw e } catch (e: RefusedException) { throw e } catch (e: IOException) {
             refuse(if (job.format == null && job.bytes > 0) Status.FORMAT_NOT_SUPPORTED else Status.BAD_REQUEST, e.message ?: "The document did not arrive")
         }
     }

@@ -20,6 +20,7 @@ import phoneprint.ipp.PrinterState
 import phoneprint.job.Connected
 import phoneprint.job.JobOptions
 import phoneprint.job.PrintQueue
+import phoneprint.job.RefusedException
 import phoneprint.job.Renderer
 import phoneprint.mdns.Link
 import phoneprint.mdns.Responder
@@ -45,6 +46,8 @@ class PrintServer(
         fun askPermission(client: String, user: String) {}
         fun identify(message: String) {}
         fun log(text: String) {}
+        /** The server itself changed its settings, and they should be remembered. */
+        fun remember(config: ServerConfig) {}
     }
 
     private val startedAt = System.currentTimeMillis()
@@ -55,6 +58,8 @@ class PrintServer(
     @Volatile var config: ServerConfig = config; private set
     @Volatile var verdict: Verdict? = null; private set
     @Volatile var printerId: DeviceId? = null; private set
+    /** Why there is no printer, if there is more to say than that it is not plugged in. */
+    @Volatile var absent = ""
     @Volatile var announcedName: String = config.name; private set
     private var http: HttpServer? = null
     private var mdns: Responder? = null
@@ -122,14 +127,21 @@ class PrintServer(
         events.changed()
     }
 
-    private fun announce(server: HttpServer) = Responder({ links }, hostLabel, server.boundPort, config.name, ::txt, { announcedName = it; events.changed() }, events::log).also { it.start() }
+    private fun announce(server: HttpServer) = Responder({ links }, hostLabel, server.boundPort, config.name, ::txt, { announcedName = it; events.changed() }, events::log, ::isLocal).also { it.start() }
 
     fun allow(client: String) {
-        config = config.copy(allowedClients = config.allowedClients + client)
+        refused.remove(client)
+        config = config.copy(allowedClients = config.allowedClients + (client to System.currentTimeMillis()))
         queue.release(client)
     }
 
-    fun refuse(client: String) = queue.list().filter { it.client == client && !it.state.finished }.forEach { queue.cancel(it, "Not allowed by the owner") }
+    /** For a while it cannot even ask again. */
+    fun refuse(client: String) {
+        if (refused.size > 200) refused.clear()
+        refused[client] = System.currentTimeMillis()
+        queue.list().filter { it.client == client && !it.state.finished }.forEach { queue.cancel(it, "Not allowed by the owner") }
+    }
+    private val refused = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private fun configChanged() { configChangedAt = System.currentTimeMillis(); mdns?.refresh() }
 
@@ -137,9 +149,11 @@ class PrintServer(
 
     @Synchronized
     fun goOnline(on: List<Link>) {
+        // Another address or another Wi-Fi: only the announcement changes. Documents that are arriving are not disturbed.
+        http?.takeIf { it.boundPort == config.port }?.let { links = on; mdns?.stop(); mdns = announce(it); return events.changed() }
         if (http != null) goOffline()
         links = on
-        val server = HttpServer(config.port, ::isLocal, ::serve, events::log)
+        val server = HttpServer(config.port, { client, _ -> isLocal(client) }, ::serve, events::log)
         server.start()
         http = server
         mdns = announce(server)
@@ -157,7 +171,7 @@ class PrintServer(
     fun close() { goOffline(); queue.close() }
 
     /** Only devices on the same network as us: never from the internet, even when the phone has a public address. */
-    private fun isLocal(client: InetAddress, local: InetAddress): Boolean {
+    private fun isLocal(client: InetAddress): Boolean {
         if (client.isLoopbackAddress) return true
         return links.any { link ->
             link.nic.interfaceAddresses.any { a ->
@@ -191,12 +205,31 @@ class PrintServer(
         override fun accepting() = printerId == null || usable
         override fun mustAsk(client: String) = this@PrintServer.mustAsk(client)
         override fun ask(client: String, user: String) = events.askPermission(client, user)
-        override fun identify(message: String) = events.identify(message)
+        private var last = 0L
+        override fun identify(message: String) {
+            val now = System.nanoTime()
+            synchronized(this) { if (last != 0L && now - last < 10_000_000_000L) return; last = now }
+            events.identify(message)
+        }
         override fun upTime() = seconds(System.currentTimeMillis())
         override fun upTimeOf(millis: Long) = seconds(millis)
     })
 
-    internal fun mustAsk(client: String) = config.access == Access.ASK && client !in config.allowedClients && !InetAddress.getByName(client).isLoopbackAddress
+    /**
+     * Whether someone has to allow this device first. A device is known by its address, which a router may give to
+     * another device later, so an address that is not used for a month has to ask again.
+     */
+    internal fun mustAsk(client: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (config.access != Access.ASK || InetAddress.getByName(client).isLoopbackAddress) return false
+        val last = config.allowedClients[client]
+        if (last != null && now - last < FORGET_MS) {
+            if (now - last > DAY_MS) { config = config.copy(allowedClients = config.allowedClients + (client to now)); events.remember(config) }
+            return false
+        }
+        if (now - (refused[client] ?: 0L) < REFUSED_MS) throw RefusedException(false, "The owner of the printer did not allow this device")
+        return true
+    }
     internal fun ask(client: String, user: String) = events.askPermission(client, user)
 
     private fun seconds(millis: Long) = ((millis - startedAt) / 1000).toInt() + 1
@@ -216,7 +249,7 @@ class PrintServer(
         val stopped = printerId == null || !usable || queue.paused || s?.paperOut == true
         val code = if (stopped) 5 else if (queue.current != null) 4 else 3
         val message = when {
-            printerId == null -> "The printer is not plugged in. Documents wait until it is."
+            printerId == null -> absent.ifEmpty { "The printer is not plugged in" } + ". Documents wait until it is ready."
             !usable -> verdict?.message ?: ""
             queue.paused -> "Paused on the phone"
             s != null && !s.ok -> PrintQueue.describe(s)
@@ -260,6 +293,9 @@ class PrintServer(
     }
 
     companion object {
+        private const val DAY_MS = 24 * 3600_000L
+        private const val FORGET_MS = 30 * DAY_MS
+        private const val REFUSED_MS = 15 * 60_000L
         private val LOCAL_NAMES = listOf(".local", ".lan", ".home", ".home.arpa", ".localdomain", ".internal", ".intranet", ".private", ".corp", ".fritz.box")
         fun clientName(a: InetAddress): String = a.hostAddress!!.substringBefore('%')
     }

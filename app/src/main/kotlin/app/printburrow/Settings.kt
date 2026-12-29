@@ -39,7 +39,7 @@ class Settings(context: Context) {
         headDots = p.getInt("dots", 576),
         cut = p.getBoolean("cut", true),
         access = if (p.getBoolean("ask", false)) Access.ASK else Access.EVERYONE,
-        allowedClients = p.getStringSet("allowed", null)?.toSet() ?: emptySet(),
+        allowedClients = p.getStringSet("allowed", null).orEmpty().mapNotNull { val at = it.substringAfter(' ', "").toLongOrNull(); if (at == null) null else it.substringBefore(' ') to at }.toMap(),
         webPrinting = p.getBoolean("web", true),
     )
 
@@ -48,7 +48,7 @@ class Settings(context: Context) {
             if (named || c.name != firstName) putString("name", c.name); putString("paper", c.paper.name); putBoolean("fine", c.fine); putBoolean("duplex", c.duplex)
             c.colour.let { if (it == null) remove("colour") else putBoolean("colour", it) }
             putString("language", c.language?.name); putInt("dots", c.headDots); putBoolean("cut", c.cut)
-            putBoolean("ask", c.access == Access.ASK); putStringSet("allowed", c.allowedClients); putBoolean("web", c.webPrinting)
+            putBoolean("ask", c.access == Access.ASK); putStringSet("allowed", c.allowedClients.map { (address, at) -> "$address $at" }.toSet()); putBoolean("web", c.webPrinting)
         }.apply()
     }
 

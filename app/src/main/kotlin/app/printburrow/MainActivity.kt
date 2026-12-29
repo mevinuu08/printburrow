@@ -42,6 +42,8 @@ class MainActivity : Activity() {
     lateinit var hub: Hub; private set
     private lateinit var frame: FrameLayout
     private var place = Place.HOME
+    private var choosing = false
+    private val unseen = Runnable { hub.visible = false; hub.changed() }
     private var picture: app.printburrow.ui.Burrow? = null
     private var lower: LinearLayout? = null
     private var title: android.widget.TextView? = null
@@ -80,8 +82,9 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("place", place.name) }
-    override fun onStart() { super.onStart(); hub.visible = true; hub.listen(redraw); Hub.wake(this); hub.service?.lookAgain(); drawn = ""; redraw() }
-    override fun onStop() { hub.visible = false; hub.forget(redraw); super.onStop() }
+    override fun onStart() { super.onStart(); choosing = false; hub.main.removeCallbacks(unseen); hub.visible = true; hub.listen(redraw); Hub.wake(this); hub.service?.lookAgain(); drawn = ""; redraw() }
+    // No notification on top of the list of files, about what the person is just doing.
+    override fun onStop() { hub.visible = choosing && !isFinishing; if (hub.visible) hub.main.postDelayed(unseen, 120_000); hub.forget(redraw); super.onStop() }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); hub.service?.lookAgain() }
     override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) { drawn = ""; redraw() }
 
@@ -280,7 +283,7 @@ class MainActivity : Activity() {
     }
 
     private fun pick() = go(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "image/*")).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 2)
-    private fun go(i: Intent, code: Int) { @Suppress("DEPRECATION") try { startActivityForResult(i, code) } catch (e: ActivityNotFoundException) { say("This phone has no file picker. Open the document in another app and share it to this one.") } }
+    private fun go(i: Intent, code: Int) { @Suppress("DEPRECATION") try { choosing = true; startActivityForResult(i, code) } catch (e: ActivityNotFoundException) { choosing = false; say("This phone has no file picker. Open the document in another app and share it to this one.") } }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {

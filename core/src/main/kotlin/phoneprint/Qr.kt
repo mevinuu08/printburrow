@@ -11,7 +11,10 @@ object Qr {
     private val CHECK = intArrayOf(7, 10, 15, 20, 26)
 
     /** True is a dark square. There must be a white border, four squares wide, around it. */
-    fun encode(text: String): Array<BooleanArray> {
+    fun encode(text: String): Array<BooleanArray> = drawings(text).minByOrNull(::penalty)!!
+
+    /** All eight patterns that the standard allows. Any of them can be read. */
+    internal fun drawings(text: String): List<Array<BooleanArray>> {
         val bytes = text.toByteArray()
         val v = DATA.indexOfFirst { it * 8 >= 12 + bytes.size * 8 }
         require(v >= 0) { "too long" }
@@ -24,7 +27,7 @@ object Qr {
         while (bits.size < DATA[v] * 8) { put(pad, 8); pad = pad xor (0xec xor 0x11) }
         val data = IntArray(DATA[v]) { i -> (0..7).fold(0) { a, b -> a shl 1 or if (bits[i * 8 + b]) 1 else 0 } }
         val all = data + check(data, CHECK[v])
-        return (0..7).map { draw(v + 1, all, it) }.minByOrNull(::penalty)!!
+        return (0..7).map { draw(v + 1, all, it) }
     }
 
     private fun multiply(a: Int, b: Int): Int { var r = 0; for (i in 7 downTo 0) { r = r shl 1 xor (r shr 7) * 0x11d; r = r xor (b shr i and 1) * a }; return r }

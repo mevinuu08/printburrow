@@ -52,8 +52,9 @@ internal fun openDocument(file: File, format: Format, target: RenderTarget, rend
 }
 
 /** Copies with a limit, so that a client cannot fill the phone. */
-internal fun copyLimited(input: InputStream, file: File, limit: Long): Long {
+internal fun copyLimited(input: InputStream, file: File, limit: Long, fits: () -> Boolean = { true }): Long {
     var total = 0L
+    var checked = 0L
     file.outputStream().use { out ->
         val buffer = ByteArray(64 * 1024)
         while (true) {
@@ -61,6 +62,7 @@ internal fun copyLimited(input: InputStream, file: File, limit: Long): Long {
             if (n < 0) break
             total += n
             if (total > limit) throw TooLargeException()
+            if (total - checked > 1 shl 20) { checked = total; if (!fits()) throw DocumentException("Too many large documents are waiting") }
             if (file.parentFile!!.usableSpace < 30L * 1024 * 1024) throw DocumentException("The phone is out of storage space")
             out.write(buffer, 0, n)
         }

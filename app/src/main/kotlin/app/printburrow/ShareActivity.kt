@@ -57,7 +57,7 @@ class ShareActivity : Activity() {
             if (a.duplex) put(toggle("Both sides of the paper", null, both) { both = it }, 6)
             if (a.colour) put(toggle("Black and white", null, mono) { mono = it }, 6)
             if (photos) put(toggle("Fill the whole page", "The edges of the photo may be cut off", fill) { fill = it }, 6)
-            if (!hub.server.usable) put(text(if (hub.server.printerId == null) "The printer is not plugged in. This will print when it is." else hub.server.verdict?.message ?: "", 15f, R.color.clay), 10)
+            if (!hub.server.usable) put(text(if (hub.server.printerId == null) hub.server.absent.ifEmpty { "The printer is not plugged in" } + ". This will print when it is ready." else hub.server.verdict?.message ?: "", 15f, R.color.clay), 10)
             put(row {
                 put(button("Cancel", Kind.QUIET) { finish() }, weight = 1f)
                 if (hub.server.printerId == null || hub.server.usable) put(button("Print") { send(hub, files, names); }, 10, weight = 1.4f)

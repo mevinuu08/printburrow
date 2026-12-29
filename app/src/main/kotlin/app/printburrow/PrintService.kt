@@ -49,6 +49,7 @@ class PrintService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @android.annotation.SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onCreate() {
         super.onCreate()
         hub = Hub.of(this)
@@ -124,7 +125,7 @@ class PrintService : Service() {
      * Android shows its own, better one, which also has "always" for the time after a restart.
      */
     private fun cable(ask: Boolean = false) {
-        printer?.let { p -> if (usb.deviceList.values.any { it.deviceName == p.device.deviceName }) return else lose() }
+        printer?.let { p -> if (!p.gone && usb.deviceList.values.any { it.deviceName == p.device.deviceName }) return else lose() }
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST) && usb.deviceList.isEmpty()) return hub.cable(Cable.NO_USB_HOST)
         val devices = usb.deviceList.values
         val d = devices.firstOrNull { UsbPrinter.isPrinter(it) } ?: devices.firstOrNull { UsbPrinter.isHpDisc(it) } ?: return hub.cable(Cable.NOTHING)
@@ -202,7 +203,7 @@ class PrintService : Service() {
     private val check = Runnable { network() }
 
     /** Now and then we look ourselves, for changes that Android does not report, such as the phone's own hotspot. */
-    private val round = object : Runnable { override fun run() { network(); if (printer == null) cable(); work.postDelayed(this, 20_000) } }
+    private val round = object : Runnable { override fun run() { network(); if (printer?.gone != false) cable(); work.postDelayed(this, 20_000) } }
 
     private fun network() {
         val now = Net.links(this)
@@ -236,8 +237,12 @@ class PrintService : Service() {
         }
     }
 
+    /** Android takes two buttons with the same number for one, whatever they carry, so every device gets its own. */
+    private val numbers = HashMap<String, Int>()
+    private fun number(of: String) = synchronized(numbers) { numbers.getOrPut(of) { numbers.size + 1 } }
+
     private fun own(action: String, client: String? = null) = PendingIntent.getBroadcast(
-        this, (action + client).hashCode(), Intent(action).setPackage(packageName).putExtra("client", client),
+        this, number("$action $client"), Intent(action).setPackage(packageName).putExtra("client", client),
         PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0,
     )
 
@@ -282,9 +287,10 @@ class PrintService : Service() {
     }
 
     fun ask(client: String, user: String) {
-        val who = if (user == "Web page" || user == "Someone") "A device ($client)" else "$user ($client)"
+        // The address first: the name is only what the device says about itself.
+        val who = if (user == "Web page" || user == "Someone") "" else " It calls itself \"${user.take(40)}\"."
         @Suppress("DEPRECATION")
-        notices.notify(client, 3, builder("ask").setContentTitle("$who wants to print").setContentText("Allow this device to use the printer?").setAutoCancel(true)
+        notices.notify(client, 3, builder("ask").setContentTitle("$client wants to print").setContentText("Allow this device?$who").setAutoCancel(true).setOnlyAlertOnce(true)
             .addAction(0, "Allow", own(ALLOW, client)).addAction(0, "Don't allow", own(REFUSE, client)).build())
     }
 

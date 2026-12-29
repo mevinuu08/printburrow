@@ -126,9 +126,9 @@ class Choices(private val a: MainActivity) {
         c.put(card {
             put(heading("Who may print", 20f))
             put(text("Only devices on your own Wi-Fi can reach this printer, never the internet.", 15f, R.color.soft), 4)
-            put(toggle("Ask me about new devices", "Their first document waits until you allow it", now.access == Access.ASK) { v -> hub.change { it.copy(access = if (v) Access.ASK else Access.EVERYONE) } }, 8)
+            put(toggle("Ask me about new devices", "Their first document waits until you allow it. A device is known by its network address, so after a month without printing it has to ask again.", now.access == Access.ASK) { v -> hub.change { it.copy(access = if (v) Access.ASK else Access.EVERYONE) } }, 8)
             put(toggle("Printing from a web browser", "For devices that have no print button", now.webPrinting) { v -> hub.change { it.copy(webPrinting = v) } }, 6)
-            if (now.allowedClients.isNotEmpty()) put(button("Forget ${now.allowedClients.size} allowed " + if (now.allowedClients.size == 1) "device" else "devices", Kind.WARM) { hub.change { it.copy(allowedClients = emptySet()) }; say("Forgotten"); show(Place.SETTINGS) }, 10)
+            if (now.allowedClients.isNotEmpty()) put(button("Forget ${now.allowedClients.size} allowed " + if (now.allowedClients.size == 1) "device" else "devices", Kind.WARM) { hub.change { it.copy(allowedClients = emptyMap()) }; say("Forgotten"); show(Place.SETTINGS) }, 10)
         }, 12)
 
         c.put(card(Shape.CARD2) {
