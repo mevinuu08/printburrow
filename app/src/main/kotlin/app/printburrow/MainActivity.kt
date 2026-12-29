@@ -106,7 +106,7 @@ class MainActivity : Activity() {
             Place.HOME -> {
                 // The picture reaches the edges of the screen.
                 picture = content.put(app.printburrow.ui.Burrow(this))
-                (picture!!.layoutParams as LinearLayout.LayoutParams).setMargins(-dp(20), -dp(10), -dp(20), 0)
+                (picture!!.layoutParams as LinearLayout.LayoutParams).let { val side = dp(20) + if (wide) (resources.displayMetrics.widthPixels - dp(600) + 1) / 2 else 0; it.setMargins(-side, -dp(10), -side, 0) }
                 title = content.put(heading("", 30f).apply { gravity = android.view.Gravity.CENTER; if (Build.VERSION.SDK_INT >= 19) accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }, 10)
                 line = content.put(text("", 16.5f, R.color.soft).apply { gravity = android.view.Gravity.CENTER }, 4)
                 lower = content.put(column())

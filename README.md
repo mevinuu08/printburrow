@@ -5,7 +5,7 @@ Android phone, Windows PC, Mac or Linux computer can then print to it over your 
 
 It is free, has no account and no ads, and works only inside your own network.
 
-<p align="center"><img src="docs/screens.png" alt="Four screens of the app: ready to print, how to print from each device, settings, and out of paper"></p>
+<p align="center"><img src="docs/screens.png" alt="Four screens of the app: ready to print, printing, out of paper, and settings"></p>
 
 > **Please read this first.** Version 1.0 has never been tried with a real printer or a real phone. It has been tested
 > on a computer with Android systems and pretend printers, and the pages come out right there. See
@@ -108,7 +108,7 @@ phones from about 2014.
 
 ## What is not tested yet
 
-Tested so far, all with a pretend printer: real Android systems running on a computer (TESTED), and printing from Linux (CUPS) with
+Tested so far, all with a pretend printer: real Android systems running on a computer (8.1, 9, 10, 11, 12, 14 and 15), and printing from Linux (CUPS) with
 every format that phones and computers use. Each page was turned back into a picture and compared with the original.
 Also tested: out of paper, cancelling, pulling the cable while printing, broken and hostile files, deep sleep and restarts.
 

@@ -73,6 +73,9 @@ class Burrow(context: Context) : View(context) {
             path.cubicTo(centre + reach * 0.46f, top, centre + reach * 0.74f, top + 30, centre + reach, 104f)
             path.close(); fill.color = colour; shape()
         }
+        // On a tablet there is room for more of them.
+        var aside = 150f; var n = 0
+        while (aside - 80 < mid) { hill(66f - n % 2 * 7 + wave(0.4f, aside), mid - aside, 84f, far); hill(61f + n % 2 * 8 + wave(0.45f, -aside), mid + aside + 6, 88f, far); aside += 92; n++ }
         hill(50 + wave(0.5f), mid - 58, 82f, far)
         hill(56 + wave(0.42f, 1f), mid + 62, 78f, far)
         hill(27 + wave(0.6f, 2f) * 0.8f, mid, 82f, near)

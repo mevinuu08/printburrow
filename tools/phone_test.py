@@ -23,10 +23,10 @@ results = []
 
 def report(name, ok, text=""):
     results.append(bool(ok)); print(("ok    " if ok else "FAIL  ") + name + (": " + str(text) if text else ""), flush=True)
-def adb(*a, t=30): return subprocess.run(["adb", "-s", SERIAL, *a], capture_output=True, text=True, timeout=t).stdout
+def adb(*a, t=30): return subprocess.run(["adb", "-s", SERIAL, *a], capture_output=True, text=True, errors="replace", timeout=t).stdout
 def shell(c, t=30): return adb("shell", c, t=t)
 def sh(c, t=60):
-    r = subprocess.run(["docker", "exec", CLIENT, "sh", "-c", c], capture_output=True, text=True, timeout=t); return r.stdout + r.stderr
+    r = subprocess.run(["docker", "exec", CLIENT, "sh", "-c", c], capture_output=True, text=True, errors="replace", timeout=t); return r.stdout + r.stderr
 def shot(name): open(f"{OUT}/{name}.png", "wb").write(subprocess.run(["adb", "-s", SERIAL, "exec-out", "screencap", "-p"], capture_output=True).stdout)
 def nodes():
     shell("uiautomator dump /sdcard/u.xml >/dev/null 2>&1"); return re.findall(r"<node [^>]*>", shell("cat /sdcard/u.xml"))
@@ -59,7 +59,7 @@ def newest(): return (status()["jobs"] or [{"id": 0, "state": "", "open": False}
 class Usb:
     def __init__(self, *more, language="PCL5"):
         self.language = language; self.n = 1; self.lines = []
-        self.p = subprocess.Popen(["sudo", sys.executable, HERE + "/usb/fake_usb_printer.py", OUT, *more], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        self.p = subprocess.Popen(["sudo", sys.executable, HERE + "/usb/fake_usb_printer.py", OUT, *more], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
         threading.Thread(target=lambda: [self.lines.append(l.strip()) for l in self.p.stdout], daemon=True).start()
         until("USB printer", lambda: any("PLUGGED" in l for l in self.lines), 10)
     def say(self, s):
