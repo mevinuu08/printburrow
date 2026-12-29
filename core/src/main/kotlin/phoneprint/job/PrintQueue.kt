@@ -43,6 +43,16 @@ class Job(val id: Int, val name: String, val user: String, val client: String, v
     @Volatile internal var cancelledAt = 0L
     internal var file: File? = null
     val cancelled get() = cancelledAt != 0L
+
+    /** How it is going, for people. */
+    val words: String get() = when (state) {
+        JobState.WAITING -> if (incoming) "Arriving" else "Waiting"
+        JobState.HELD -> message
+        JobState.PRINTING -> if (cancelled) "Stopping" else if (pagesDone > 0) "Printing, page ${pagesDone + 1}" else "Printing"
+        JobState.STOPPED, JobState.FAILED -> message
+        JobState.CANCELLED -> message.ifEmpty { "Cancelled" }
+        JobState.DONE -> if (pagesDone == 1) "Printed, 1 page" else "Printed, $pagesDone pages"
+    }
 }
 
 /** A printer that is plugged in, and how to print on it given a job's wishes. Null means it cannot be used. */

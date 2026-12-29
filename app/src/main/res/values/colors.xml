@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ground">#FBF6EA</color>
+    <color name="card">#FFFDF6</color>
+    <color name="ink">#3B3225</color>
+    <color name="soft">#6B5E4B</color>
+    <color name="leaf">#3F6839</color>
+    <color name="on_leaf">#FFFFFF</color>
+    <color name="sprout">#E1EACF</color>
+    <color name="clay">#9A4D2C</color>
+    <color name="blush">#F6E0D2</color>
+    <color name="sand">#F0E6CF</color>
+    <color name="hill">#8FAE7A</color>
+    <color name="hill_far">#C3D3A9</color>
+</resources>

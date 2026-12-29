@@ -2,9 +2,7 @@ package phoneprint
 
 import phoneprint.http.Request
 import phoneprint.http.Response
-import phoneprint.job.Job
 import phoneprint.job.JobOptions
-import phoneprint.job.JobState
 import java.io.IOException
 import java.net.URLDecoder
 import java.security.SecureRandom
@@ -80,7 +78,7 @@ internal class WebPages(private val server: PrintServer, private val asset: (Str
     private fun status(client: String): String {
         val s = server.state()
         val jobs = server.queue.list().filter { it.client == client }.takeLast(8).reversed().joinToString(",") {
-            "{\"id\":${it.id},\"name\":${json(it.name)},\"state\":${json(words(it))},\"open\":${!it.state.finished}}"
+            "{\"id\":${it.id},\"name\":${json(it.name)},\"state\":${json(it.words)},\"open\":${!it.state.finished}}"
         }
         return "{\"ok\":${s.code != 5},\"state\":${json(s.message)},\"jobs\":[$jobs]}"
     }
@@ -101,15 +99,6 @@ internal class WebPages(private val server: PrintServer, private val asset: (Str
                 else -> append(c)
             }
             append('"')
-        }
-
-        fun words(j: Job): String = when (j.state) {
-            JobState.WAITING -> if (j.incoming) "Arriving" else "Waiting"
-            JobState.HELD -> j.message
-            JobState.PRINTING -> if (j.cancelled) "Stopping" else if (j.pagesDone > 0) "Printing, page ${j.pagesDone + 1}" else "Printing"
-            JobState.STOPPED, JobState.FAILED -> j.message
-            JobState.CANCELLED -> j.message.ifEmpty { "Cancelled" }
-            JobState.DONE -> if (j.pagesDone == 1) "Printed, 1 page" else "Printed, ${j.pagesDone} pages"
         }
     }
 }

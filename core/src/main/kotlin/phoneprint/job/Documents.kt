@@ -9,7 +9,9 @@ import java.io.File
 import java.io.InputStream
 
 enum class Format(val mime: String) {
-    PWG("image/pwg-raster"), URF("image/urf"), PDF("application/pdf"), JPEG("image/jpeg"), PNG("image/png");
+    PWG("image/pwg-raster"), URF("image/urf"), PDF("application/pdf"), JPEG("image/jpeg"), PNG("image/png"),
+    /** Not announced to clients, but people do send them from the web page and from the phone. */
+    WEBP("image/webp"), HEIC("image/heic");
 
     companion object {
         fun of(mime: String) = values().firstOrNull { it.mime.equals(mime, ignoreCase = true) }
@@ -22,6 +24,8 @@ enum class Format(val mime: String) {
                 starts("UNIRAST") -> URF
                 length >= 3 && head[0] == 0xff.toByte() && head[1] == 0xd8.toByte() && head[2] == 0xff.toByte() -> JPEG
                 length >= 8 && head[0] == 0x89.toByte() && head[1] == 'P'.code.toByte() && head[2] == 'N'.code.toByte() && head[3] == 'G'.code.toByte() -> PNG
+                starts("RIFF") && length >= 12 && String(head, 8, 4, Charsets.ISO_8859_1) == "WEBP" -> WEBP
+                length >= 12 && String(head, 4, 4, Charsets.ISO_8859_1) == "ftyp" && String(head, 8, 4, Charsets.ISO_8859_1) in setOf("heic", "heix", "mif1", "msf1", "heim", "heis") -> HEIC
                 // Some programs put a few bytes, or a printer command, before the PDF.
                 String(head, 0, minOf(length, 1024), Charsets.ISO_8859_1).contains("%PDF-") -> PDF
                 else -> null

@@ -1,0 +1,116 @@
+package app.printburrow.ui
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
+import android.view.View
+import app.printburrow.Mood
+import app.printburrow.R
+import kotlin.math.PI
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * The picture at the top: a printer living in a hill, with a sprout that sways. Paper comes out while printing,
+ * the sprout droops when something is wrong, and it is night when printing is off.
+ */
+class Burrow(context: Context) : View(context) {
+    var mood = Mood.WAITING
+        set(v) { if (field != v) { field = v; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO; invalidate() } }
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val path = Path()
+    private val box = RectF()
+    private val far = context.tint(R.color.hill_far); private val near = context.tint(R.color.hill)
+    private val leaf = context.tint(R.color.leaf); private val clay = context.tint(R.color.clay); private val sand = context.tint(R.color.sand)
+    private val dark = 0xff3b3225.toInt(); private val body = 0xfff3dccb.toInt(); private val paper = 0xfffffdf6.toInt(); private val glow = 0xfff2c879.toInt()
+    private var droop = 0f
+    private var shown = false
+
+    /** Still when the person has switched animations off, or to save the battery. */
+    private fun still(): Boolean {
+        val off = if (Build.VERSION.SDK_INT >= 26) !ValueAnimator.areAnimatorsEnabled() else Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        return off || (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isPowerSaveMode
+    }
+    private var frozen = true
+    override fun onWindowVisibilityChanged(v: Int) { super.onWindowVisibilityChanged(v); shown = v == VISIBLE; if (shown) { frozen = still(); invalidate() } }
+
+    override fun onMeasure(w: Int, h: Int) { val width = MeasureSpec.getSize(w); setMeasuredDimension(width, min(dp(230), (width * 0.62f).toInt())) }
+
+    override fun onDraw(c: Canvas) {
+        val t = if (frozen) 0f else (SystemClock.uptimeMillis() % 3_600_000) / 1000f
+        val w = width.toFloat(); val h = height.toFloat()
+        val u = h / 100f // Everything below is drawn on a field 100 high.
+        val mid = w / 2 / u
+        fun wave(speed: Float, phase: Float = 0f) = sin(t * speed + phase)
+        c.save(); c.scale(u, u)
+
+        // Sun or moon
+        fill.color = if (mood == Mood.ASLEEP) sand else glow; fill.alpha = if (mood == Mood.ASLEEP) 255 else 150
+        c.drawCircle(mid + 47, 21 + wave(0.35f) * 1.2f, 9.5f, fill)
+        if (mood == Mood.ASLEEP) { fill.color = context.tint(R.color.ground); c.drawCircle(mid + 51, 18 + wave(0.35f) * 1.2f, 8.5f, fill) }
+        fill.alpha = 255
+
+        // Hills, breathing slowly
+        fun hill(top: Float, centre: Float, reach: Float, colour: Int) {
+            path.reset(); path.moveTo(centre - reach, 104f)
+            path.cubicTo(centre - reach * 0.72f, top + 26, centre - reach * 0.42f, top, centre, top)
+            path.cubicTo(centre + reach * 0.46f, top, centre + reach * 0.74f, top + 30, centre + reach, 104f)
+            path.close(); fill.color = colour; c.drawPath(path, fill)
+        }
+        hill(50 + wave(0.5f), mid - 52, 78f, far)
+        hill(56 + wave(0.42f, 1f), mid + 58, 70f, far)
+        hill(27 + wave(0.6f, 2f) * 0.8f, mid, 82f, near)
+
+        // Sprout
+        droop += ((if (mood == Mood.TROUBLE || mood == Mood.ASLEEP) 1f else 0f) - droop) * if (frozen) 1f else 0.06f
+        val lean = wave(1.1f) * 1.6f + droop * 5
+        val rootY = 29f; val tipX = mid + lean; val tipY = 14.5f + droop * 4
+        line.color = leaf; line.strokeWidth = 1.7f
+        path.reset(); path.moveTo(mid, rootY); path.quadTo(mid - 0.5f, 21f, tipX, tipY); c.drawPath(path, line)
+        fill.color = leaf
+        for (side in intArrayOf(-1, 1)) {
+            c.save(); c.translate(tipX, tipY + 1)
+            c.rotate(side * (wave(1.4f, side.toFloat()) * 5 + droop * 42))
+            path.reset(); path.moveTo(0f, 0f); path.cubicTo(side * 4f, -8f, side * 11f, -9f, side * 15f, -7f); path.cubicTo(side * 13f, -1f, side * 7f, 3f, 0f, 0f); c.drawPath(path, fill)
+            c.restore()
+        }
+
+        // The burrow
+        path.reset(); path.moveTo(mid - 31, 92f); path.cubicTo(mid - 34, 60f, mid - 21, 43f, mid, 43f); path.cubicTo(mid + 22, 43f, mid + 33, 60f, mid + 31, 92f); path.close()
+        fill.color = dark; c.drawPath(path, fill)
+        if (mood != Mood.ASLEEP) { fill.color = glow; fill.alpha = 38; c.drawCircle(mid, 66f, 21 + wave(0.9f), fill); fill.alpha = 255 }
+
+        // The printer. The sheet going in at the back:
+        fill.color = paper
+        val pull = if (mood == Mood.BUSY && !frozen) (t * 0.55f) % 1f else 0f
+        box.set(mid - 11, 51f + pull * 9, mid + 11, 70f); c.drawRoundRect(box, 1.5f, 1.5f, fill)
+        // the sheet coming out:
+        val out = when (mood) { Mood.BUSY -> if (frozen) 0.7f else pull; Mood.READY -> 0.55f; else -> 0f }
+        fill.color = body
+        path.reset(); path.addRoundRect(RectF(mid - 20, 63f, mid + 20, 83f), floatArrayOf(7f, 6f, 6f, 7f, 4f, 4f, 5f, 4f), Path.Direction.CW); c.drawPath(path, fill)
+        fill.color = dark; box.set(mid - 14, 74.5f, mid + 14, 77f); c.drawRoundRect(box, 1.2f, 1.2f, fill)
+        if (out > 0) {
+            fill.color = paper; box.set(mid - 11.5f, 75.5f, mid + 11.5f, 76f + out * 18); c.drawRoundRect(box, 1.2f, 1.2f, fill)
+            line.color = near; line.strokeWidth = 1.1f
+            for (i in 0..2) { val y = 80f + i * 4; if (y < 74 + out * 18) c.drawLine(mid - 7.5f, y, mid + (if (i == 2) 1f else 7.5f), y, line) }
+        }
+        // Lamp
+        fill.color = when (mood) { Mood.TROUBLE -> clay; Mood.READY, Mood.BUSY -> 0xff6f9a5e.toInt(); else -> 0xffb9a98c.toInt() }
+        c.drawCircle(mid + 15, 68.5f, 1.7f + if (mood == Mood.TROUBLE) wave((PI * 1.2).toFloat()) * 0.35f else 0f, fill)
+
+        // Ground in front
+        path.reset(); path.moveTo(-5f, 104f); path.lineTo(-5f, 94f); path.quadTo(mid * 0.6f, 89 + wave(0.5f) * 0.6f, mid, 93f); path.quadTo(mid * 1.5f, 97f, mid * 2 + 5, 92f); path.lineTo(mid * 2 + 5, 104f); path.close()
+        fill.color = near; c.drawPath(path, fill)
+        c.restore()
+        if (shown && !frozen) postInvalidateDelayed(if (mood == Mood.BUSY) 33 else 50)
+    }
+}
