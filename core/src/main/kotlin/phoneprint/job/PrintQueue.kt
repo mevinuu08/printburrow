@@ -332,7 +332,7 @@ class PrintQueue(
      */
     private class LinkStream private constructor(private val ahead: Ahead, private val state: State) : OutputStream() {
         constructor(job: Job, link: PrinterLink) : this(State(job, link))
-        private constructor(state: State) : this(Ahead(4, "to-printer", state::send), state)
+        private constructor(state: State) : this(Ahead(2, "to-printer", state::send), state)
 
         private class State(private val job: Job, private val link: PrinterLink) {
             @Volatile var incomplete = false

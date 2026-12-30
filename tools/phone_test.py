@@ -186,6 +186,10 @@ def run(usb):
     usb.say("slow 60000"); i = cups("pwg"); until("printing", lambda: job(i)["state"].startswith("Printing")); time.sleep(1); shot("5-printing")
     sh(f"cancel -a pwg"); s = done(i); usb.say("slow 0"); report("cancelled from the computer", "ancel" in s, s)
     time.sleep(0.5); usb.mark(); s = done(cups("pdf")); compare("the next document is whole", usb, "document-a4")
+    # So slow that the page cannot be ended properly: the app gives up after a few seconds and resets the printer.
+    usb.say("slow 6000"); i = cups("pwg"); until("printing", lambda: job(i)["state"].startswith("Printing")); time.sleep(1)
+    sh(f"cancel -a pwg"); s = done(i); usb.say("slow 0"); report("cancelled while the printer hardly takes anything", "ancel" in s and status()["state"] == "Ready", s)
+    time.sleep(0.5); usb.mark(); s = done(cups("pdf")); compare("the document after that is whole", usb, "document-a4")
 
     usb.say("slow 60000"); i = cups("pwg"); until("printing", lambda: job(i)["state"].startswith("Printing")); time.sleep(1)
     usb.say("unplug"); s = done(i); report("cable pulled while printing", "unplugged" in s, s)

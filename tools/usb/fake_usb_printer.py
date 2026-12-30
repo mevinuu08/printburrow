@@ -35,7 +35,7 @@ class Printer:
     def __init__(self, n, disc=False):
         self.n, self.disc, self.asleep = n, disc, ASLEEP
         self.paper, self.speed, self.stall, self.got, self.resets = True, 0, 0, 0, 0
-        self.lock, self.waiting, self.live = threading.Lock(), [], True
+        self.lock, self.waiting, self.live, self.eating = threading.RLock(), [], True, None
         self.file = open(f"{OUT}/usb-{n}{'-disc' if disc else '-start' if ASLEEP else ''}.bin", "wb")
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock, self.port = ours, None
@@ -88,7 +88,9 @@ class Printer:
                     elif way == 0: self.waiting.append((seq, data))
                 elif cmd == 2:
                     with self.lock:
-                        before = len(self.waiting); self.waiting[:] = [w for w in self.waiting if w[0] != a]
+                        # The piece being eaten right now can be taken back too, and must then not be answered: Linux would drop the whole device.
+                        before = len(self.waiting) + (self.eating == a); self.waiting[:] = [w for w in self.waiting if w[0] != a]
+                        if self.eating == a: self.eating = None
                         self.sock.sendall(struct.pack(">IIIIIi24x", 4, seq, 0, 0, 0, -104 if len(self.waiting) < before else 0))
         except (EOFError, OSError): self.live = False
 
@@ -98,7 +100,7 @@ class Printer:
             if not self.waiting or not self.paper: time.sleep(0.002); continue
             with self.lock:
                 if not self.waiting: continue
-                seq, data = self.waiting.pop(0)
+                seq, data = self.waiting.pop(0); self.eating = seq
             if self.stall: self.stall -= 1; self.answer(seq, status=-32, length=0); continue
             self.file.write(data); self.file.flush(); self.got += len(data)
             if self.disc and data[:4] == b"USBC" and data[15] == 0xD0:
@@ -107,7 +109,9 @@ class Printer:
             elif self.asleep:
                 self.asleep = "soon"; self.last = time.time(); threading.Thread(target=self.wake, daemon=True).start() if not hasattr(self, "waking") else None; self.waking = True
             if self.speed: time.sleep(len(data) / self.speed)
-            self.answer(seq, length=len(data))
+            with self.lock:
+                if self.eating == seq: self.answer(seq, length=len(data))
+                self.eating = None
 
     def wake(self):
         while time.time() - self.last < 2: time.sleep(0.1)
