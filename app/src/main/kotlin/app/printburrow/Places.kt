@@ -1,8 +1,8 @@
 package app.printburrow
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.drawable.BitmapDrawable
 import android.text.InputFilter
 import android.view.Gravity
 import android.view.inputmethod.EditorInfo
@@ -35,6 +35,16 @@ private fun LinearLayout.steps(vararg s: String) = s.forEachIndexed { i, t ->
         addView(context.text("${i + 1}", 15f, R.color.ink, bold = true).apply { gravity = Gravity.CENTER; background = context.pebble(context.tint(R.color.sprout), Shape.CHIP) }, LinearLayout.LayoutParams(dp(30), dp(30)))
         put(context.text(t, 16f), 12, weight = 1f)
     }, 10)
+}
+
+/** A square code to scan, in whole pixels, at most [room] pixels wide. */
+internal fun codePicture(c: Context, s: String, about: String, room: Int): ImageView {
+    val m = Qr.encode(s)
+    val n = m.size + 8
+    val k = maxOf(1, room / n)
+    val b = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+    for (y in 0 until n) for (x in 0 until n) b.setPixel(x, y, if (m.getOrNull(y - 4)?.getOrNull(x - 4) == true) 0xff2b2418.toInt() else Color.WHITE)
+    return ImageView(c).apply { setImageBitmap(Bitmap.createScaledBitmap(b, n * k, n * k, false).apply { density = Bitmap.DENSITY_NONE }); scaleType = ImageView.ScaleType.CENTER; contentDescription = about }
 }
 
 /** How to print from each kind of device. */
@@ -70,20 +80,12 @@ class Devices(private val a: MainActivity) {
         if (address != null && hub.server.config.webPrinting) c.put(card(Shape.CARD2, R.color.sprout) {
             put(heading("Anything else with a browser", 20f))
             put(text("Scan this, or type the address, and choose a PDF or a photo to print.", 16f), 8)
-            addView(code(address), LinearLayout.LayoutParams(dp(180), dp(180)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
+            addView(codePicture(a, address, "Square code with the address $address", dp(180)), LinearLayout.LayoutParams(dp(180), dp(180)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
             put(copyable(address), 12)
         }, 12)
     }
 
     private fun copyable(s: String) = a.text(s, 16f, bold = true).apply { setTextIsSelectable(true); background = context.pebble(context.tint(R.color.sand), Shape.CHIP); setPadding(dp(14), dp(11), dp(14), dp(11)) }
-
-    private fun code(s: String): ImageView {
-        val m = Qr.encode(s)
-        val n = m.size + 8
-        val b = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
-        for (y in 0 until n) for (x in 0 until n) b.setPixel(x, y, if (m.getOrNull(y - 4)?.getOrNull(x - 4) == true) 0xff2b2418.toInt() else Color.WHITE)
-        return ImageView(a).apply { setImageDrawable(BitmapDrawable(resources, b).apply { isFilterBitmap = false; setAntiAlias(false) }); scaleType = ImageView.ScaleType.FIT_XY; contentDescription = "Square code with the address $s" }
-    }
 }
 
 class Choices(private val a: MainActivity) {
@@ -153,6 +155,11 @@ class Guide(private val a: MainActivity) {
                 "Print the test page.",
             )
         }, 14)
+        c.put(card(Shape.CARD, R.color.sprout) {
+            put(heading("Did it work with your printer?", 20f))
+            put(text("Good or bad, a short report helps everyone with the same printer or phone. The app writes it, and you see every word first.", 16f), 8)
+            put(button("How did it go?") { hub.letter = Letter(hub.server.trial?.takeIf { hub.server.printerId == null || it.printer?.raw == hub.server.printerId?.raw } ?: hub.server.now(), null); show(Place.REPORT) }, 14)
+        }, 12)
         c.put(card(Shape.CARD2, R.color.sand) {
             put(heading("Keeping the phone charged", 20f))
             put(text("Many old phones cannot charge while a USB device is plugged in. Then the battery lasts a day or less. Look for an \"OTG adapter with power\" or \"OTG Y-cable\", and try it: it works on some phones and not on others.", 16f), 8)
@@ -173,7 +180,7 @@ class Guide(private val a: MainActivity) {
         }, 12)
         c.put(card {
             put(heading("Your documents", 20f))
-            put(text("Documents go straight from your device to this phone and the printer. They are deleted when printed. There is no account, no advertising, and nothing is sent to the internet. On the way over your Wi-Fi they are not encrypted, so use a Wi-Fi you trust.", 16f), 8)
+            put(text("Documents go straight from your device to this phone and the printer. They are deleted when printed. There is no account, no advertising, and the app sends nothing to the internet. Only you can, if you post a report about your printer. On the way over your Wi-Fi they are not encrypted, so use a Wi-Fi you trust.", 16f), 8)
         }, 12)
         c.put(card(Shape.CARD2) {
             put(heading("About", 20f))

@@ -49,10 +49,10 @@ class FakeLink(id: String = "MFG:Test;MDL:Laser;CMD:PJL,PCL,PCLXL;") : PrinterLi
     override fun close() {}
 }
 
-/** Draws "PDF" files as plain grey pages: the number of pages is the last character of the file. */
+/** Draws "PDF" files as plain grey pages: the number of pages is the last character of the file. A real PDF, such as the test page, has one. */
 object FakeRenderer : Renderer {
     override fun open(file: File, format: Format, target: RenderTarget): PageSource {
-        val count = file.readText().trim().last().digitToIntOrNull() ?: throw DocumentException("The PDF is damaged or locked")
+        val count = file.readText(Charsets.ISO_8859_1).trim().let { if (it.endsWith("%%EOF")) 1 else it.last().digitToIntOrNull() } ?: throw DocumentException("The PDF is damaged or locked")
         var n = 0
         return object : PageSource {
             override fun next(): Page? {

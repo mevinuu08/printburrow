@@ -3,12 +3,30 @@ package phoneprint
 import kotlin.math.abs
 
 /**
- * A square code that phone cameras can read, for the printer's web address (ISO/IEC 18004).
- * Only what an address needs: bytes, versions 1 to 5, error correction L.
+ * A square code that phone cameras can read, for a web address (ISO/IEC 18004).
+ * Only what an address needs: bytes, versions 1 to 25, error correction L.
  */
 object Qr {
-    private val DATA = intArrayOf(19, 34, 55, 80, 108)
-    private val CHECK = intArrayOf(7, 10, 15, 20, 26)
+    /** For each version: how many blocks the data is split into, and how many check bytes each block gets. */
+    private val BLOCKS = intArrayOf(1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12)
+    private val CHECK = intArrayOf(7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26)
+    private val DATA = IntArray(BLOCKS.size) { words(it + 1) - BLOCKS[it] * CHECK[it] }
+    /** The longest text that fits, in bytes. */
+    val LONGEST = DATA.last() - 3
+
+    /** How many bytes fit on the squares that the fixed patterns leave free. */
+    private fun words(version: Int): Int {
+        val a = marks(version).size
+        return ((16 * version + 128) * version + 64 - (if (a > 0) (25 * a - 10) * a - 55 else 0) - if (version > 6) 36 else 0) / 8
+    }
+
+    /** Where the small marks are, in both directions. */
+    private fun marks(version: Int): List<Int> {
+        if (version == 1) return emptyList()
+        val a = version / 7 + 2
+        val step = (version * 8 + a * 3 + 5) / (a * 4 - 4) * 2
+        return listOf(6) + (a - 2 downTo 0).map { 10 + 4 * version - it * step }
+    }
 
     /** True is a dark square. There must be a white border, four squares wide, around it. */
     fun encode(text: String): Array<BooleanArray> = drawings(text).minByOrNull(::penalty)!!
@@ -16,17 +34,24 @@ object Qr {
     /** All eight patterns that the standard allows. Any of them can be read. */
     internal fun drawings(text: String): List<Array<BooleanArray>> {
         val bytes = text.toByteArray()
-        val v = DATA.indexOfFirst { it * 8 >= 12 + bytes.size * 8 }
+        fun lengthBits(v: Int) = if (v < 9) 8 else 16
+        val v = DATA.indices.indexOfFirst { DATA[it] * 8 >= 4 + lengthBits(it) + bytes.size * 8 }
         require(v >= 0) { "too long" }
         val bits = ArrayList<Boolean>()
         fun put(value: Int, n: Int) { for (i in n - 1 downTo 0) bits += value shr i and 1 == 1 }
-        put(4, 4); put(bytes.size, 8); bytes.forEach { put(it.toInt() and 255, 8) }
+        put(4, 4); put(bytes.size, lengthBits(v)); bytes.forEach { put(it.toInt() and 255, 8) }
         repeat(minOf(4, DATA[v] * 8 - bits.size)) { bits += false }
         while (bits.size % 8 != 0) bits += false
         var pad = 0xec
         while (bits.size < DATA[v] * 8) { put(pad, 8); pad = pad xor (0xec xor 0x11) }
         val data = IntArray(DATA[v]) { i -> (0..7).fold(0) { a, b -> a shl 1 or if (bits[i * 8 + b]) 1 else 0 } }
-        val all = data + check(data, CHECK[v])
+        // Split into blocks, the short ones first, and then dealt out like cards, so that one stain does not hit a whole block.
+        val n = BLOCKS[v]
+        val parts = ArrayList<IntArray>()
+        var from = 0
+        for (i in 0 until n) { val size = data.size / n + if (i >= n - data.size % n) 1 else 0; parts += data.copyOfRange(from, from + size); from += size }
+        fun deal(p: List<IntArray>) = (0 until p.maxOf { it.size }).flatMap { i -> p.mapNotNull { it.getOrNull(i) } }
+        val all = (deal(parts) + deal(parts.map { check(it, CHECK[v]) })).toIntArray()
         return (0..7).map { draw(v + 1, all, it) }
     }
 
@@ -47,7 +72,18 @@ object Qr {
         fun set(x: Int, y: Int, dark: Boolean) { if (x in 0 until n && y in 0 until n) { m[y][x] = dark; fixed[y][x] = true } }
         for (i in 0 until n) { set(6, i, i % 2 == 0); set(i, 6, i % 2 == 0) }
         for ((cx, cy) in listOf(3 to 3, n - 4 to 3, 3 to n - 4)) for (dy in -4..4) for (dx in -4..4) { val d = maxOf(abs(dx), abs(dy)); set(cx + dx, cy + dy, d != 2 && d != 4) }
-        if (version > 1) { val c = n - 7; for (dy in -2..2) for (dx in -2..2) set(c + dx, c + dy, maxOf(abs(dx), abs(dy)) != 1) }
+        val marks = marks(version)
+        for (cx in marks) for (cy in marks) {
+            // Not on top of the three big corners.
+            if (cx == 6 && cy == 6 || cx == 6 && cy == n - 7 || cx == n - 7 && cy == 6) continue
+            for (dy in -2..2) for (dx in -2..2) set(cx + dx, cy + dy, maxOf(abs(dx), abs(dy)) != 1)
+        }
+        if (version > 6) {
+            var r = version
+            repeat(12) { r = r shl 1 xor (r shr 11) * 0x1f25 }
+            val w = version shl 12 or r
+            for (k in 0..17) { val dark = w shr k and 1 == 1; set(n - 11 + k % 3, k / 3, dark); set(k / 3, n - 11 + k % 3, dark) }
+        }
         // Which mask and error level, twice.
         val info = 1 shl 3 or mask
         var rest = info

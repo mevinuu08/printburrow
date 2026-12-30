@@ -9,6 +9,7 @@ pictures of the paper, and compare those with the original document.
 | Real CUPS printing to every page printer language, and `ipptool`, the usual test program for network printers | `python3 tools/e2e.py` | Docker, GhostPCL, Ghostscript, Poppler, `libjbig0`, Python with Pillow |
 | The app on a real Android system with a pretend USB printer | `python3 tools/phone_test.py ADB_SERIAL app.printburrow.debug` | the above, root, and Android in a container |
 | The same with an HP laser that starts as a disc and waits for its file | add `--hp` | the same |
+| The question after a test page, and the report | add `--report` | the same, and `zxing-cpp` for Python to read the square code |
 | "Ask me about new devices", and printing a file from the phone itself | add `--extra` | the same |
 
 Only one Android at a time may see the pretend printer.

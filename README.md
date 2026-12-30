@@ -10,6 +10,7 @@ It is free, has no account and no ads, and works only inside your own network.
 > **Please read this first.** The app has never been tried with a real printer or a real phone. It has been tested
 > on a computer with Android systems and pretend printers, and the pages come out right there. See
 > [what is not tested yet](#what-is-not-tested-yet). If you try it, please [say how it went](https://github.com/mevinuu08/printburrow/issues).
+> The app writes the report for you: after a test page, or under Help, **How did it go?**
 
 ## What you need
 
@@ -28,7 +29,7 @@ phones and not on others, so buy one you can return. If yours will not charge, p
 2. Connect the phone to your Wi-Fi.
 3. Plug the printer into the adapter and the adapter into the phone. Switch the printer on.
 4. Android asks whether the app may use the printer. Tick **Always** and allow it.
-5. When the app says **Ready to print**, press **Test page**.
+5. When the app says **Ready to print**, press **Test page**. The app then asks how it came out.
 6. The app offers to stay awake. Accept, or printing may stop when the screen is off.
 
 It keeps working with the screen off and comes back after a restart. A phone used only for printing is best without a
@@ -89,6 +90,8 @@ HP once: the app shows you where, and remembers it.
   A device is known only by its network address, and one that has not printed for a month is asked about again. So this keeps out
   the neighbours and mistakes, not a skilled attacker on your own Wi-Fi.
 - The app only answers devices on its own network, never the internet, and it never contacts anything by itself.
+- **Reports about your printer** are only sent by you. The app shows every word, and you post it on GitHub yourself, on that phone or by
+  scanning a code with another one. It has the kind of printer and phone in it, and no serial number, network address or document.
 - Documents are deleted as soon as they are printed, cancelled or refused, and when the app starts again.
 - On their way over your Wi-Fi, documents are **not encrypted**. Use a Wi-Fi you trust.
 - PDFs and photos are opened in a separate, locked-in part of the app that has no access to the network or your files.

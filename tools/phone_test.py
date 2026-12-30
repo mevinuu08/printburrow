@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """The real app on a real Android system, with a pretend printer on its USB port and a real CUPS computer printing to it.
 
-  python3 tools/phone_test.py ADB_SERIAL [PACKAGE] [--restart "command that restarts the phone"] [--hp | --extra]
+  python3 tools/phone_test.py ADB_SERIAL [PACKAGE] [--restart "command that restarts the phone"] [--hp | --extra | --report]
 
 --hp: instead of the usual printer, one like small HP lasers: first a disc, then a printer that waits for its start-up file.
 --extra: asking before a new device may print, and printing a file from the phone itself.
+--report: the question after a test page, and the report. Reads the square code from the screen with "pip install zxing-cpp", if that is there.
 
 Needs adb, docker (image pps-client), sudo for the USB port ("modprobe vhci-hcd" first), and GPCL6 pointing at gpcl6.
 Only one Android at a time may see the printer. It must share this computer's /dev/bus/usb, as a redroid container can. The app must be installed.
@@ -15,9 +16,9 @@ sys.path.insert(0, HERE + "/check")
 import paper
 SERIAL = sys.argv[1]
 PKG = sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith("--") else "app.printburrow"
-HP = "--hp" in sys.argv; EXTRA = "--extra" in sys.argv
+HP = "--hp" in sys.argv; EXTRA = "--extra" in sys.argv; REPORT = "--report" in sys.argv
 RESTART = sys.argv[sys.argv.index("--restart") + 1] if "--restart" in sys.argv else None
-TAG = re.sub(r"\W", "", SERIAL); OUT = f"{ROOT}/out/phone-{TAG}" + ("-hp" if HP else "-extra" if EXTRA else ""); CLIENT = "pps-phone-" + TAG
+TAG = re.sub(r"\W", "", SERIAL); OUT = f"{ROOT}/out/phone-{TAG}" + ("-hp" if HP else "-extra" if EXTRA else "-report" if REPORT else ""); CLIENT = "pps-phone-" + TAG
 IP = SERIAL.split(":")[0]; URL = f"http://{IP}:8631"
 results = []
 
@@ -102,7 +103,7 @@ def main():
     until("server", lambda: status()["state"].startswith("The printer is not plugged in"), 30)
     report("before the cable: waits for a printer", True); shot("1-no-printer")
     usb = Usb("MFG:Hewlett-Packard;MDL:HP LaserJet 1020;CMD:ACL;CLS:PRINTER;", "--disc", "--asleep", language="HPZJS") if HP else Usb()
-    try: (run_hp if HP else run_extra if EXTRA else run)(usb)
+    try: (run_hp if HP else run_extra if EXTRA else run_report if REPORT else run)(usb)
     finally:
         try: usb.p.stdin.write("quit\n"); usb.p.stdin.flush(); usb.p.wait(5)
         except Exception: pass
@@ -157,6 +158,68 @@ def run_extra(usb):
     until("something for the printer", lambda: not usb.printed_nothing(), 30); size = -1
     while size != len(usb.data()): size = len(usb.data()); time.sleep(4)
     compare("the phone's own file on paper", usb, "document-a4")
+
+def words(): return [m for n in nodes() for m in re.findall(r' text="([^"]*)"', n) if m]
+def swipe(up=True):
+    w, h = map(int, re.findall(r"(\d+)x(\d+)", shell("wm size"))[-1]); a, b = (7, 3) if up else (3, 7)
+    shell(f"input swipe {w // 2} {h * a // 10} {w // 2} {h * b // 10} 300"); time.sleep(0.5)
+def find(test, what, tries=7):
+    """Looks further down until something on the screen fits."""
+    for _ in range(tries):
+        r = next((w for w in words() if test(w)), None)
+        if r: return r
+        swipe()
+    raise AssertionError("not on the screen: " + what)
+def scan(name):
+    """What another phone's camera would read from this screen."""
+    try: import zxingcpp
+    except ImportError: return None
+    from PIL import Image
+    import io, urllib.parse
+    for _ in range(6):
+        shot(name); r = zxingcpp.read_barcodes(Image.open(f"{OUT}/{name}.png"))
+        if r: u = urllib.parse.urlparse(r[0].text); return u, {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        swipe()
+    raise AssertionError("no square code that can be read")
+
+def run_report(usb):
+    until("ready", lambda: status()["state"] == "Ready" or allow("LaserPrinter 4") and False, 30); usb.mark()
+    report("nothing is asked before a test page", not any("test page come out" in w for w in words()))
+    report("test page", tap("Test page", scroll=True))
+    for _ in range(2): swipe(False)
+    # Other devices do not get to see the phone's own documents, so this looks at the screen and the paper.
+    until("the question", lambda: any(w == "How did the test page come out?" for w in words()), 30); shot("1-question")
+    report("after it is on paper", len(usb.printed()) == 1)
+    report("asks how it came out", tap("Not right")); time.sleep(0.5); shot("2-choices")
+    report("no report before something is chosen", "The whole report" not in words())
+    report("strange signs: says what to do", tap("Strange signs") and any("another printer language" in w for w in words())); shot("3-signs")
+    text = find(lambda w: w.startswith("Result: "), "the report").replace("&#10;", "\n"); shot("4-report")
+    report("names the printer and the phone", "Printer: Simulated LaserPrinter 4\n" in text and "Printburrow: " in text and "USB number: 1209:" in text and "Test page: Printed, 1 page." in text, text.replace("\n", " | "))
+    report("but no serial number or address", "FAKE0001" not in text and IP not in text)
+    typed = tap("Anything to add to the report", "For example*", scroll=True); shell("input text left%sside%stoo%slight"); time.sleep(1); shell("input keyevent BACK"); time.sleep(0.7)
+    if status()["ok"] is False or not any("report" in w for w in words()): report("still in the report after typing", False, words()[:5])
+    code = scan("5-code")
+    if code:
+        u, q = code; report("another phone can scan it", u.netloc + u.path == "github.com/mevinuu08/printburrow/issues/new" and q["body"] == text + "\nNote: left side too light" and q["title"].startswith("Strange signs: Simulated LaserPrinter 4 on "), q["title"])
+    else: print("      (the square code was not read: zxing-cpp is not here)")
+    shell("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(2); shot("6-turned"); shell("settings put system user_rotation 0"); time.sleep(2)
+    report("still there after turning the phone", any(w in ("The whole report", "Anything to add?", "Post it", "With another phone: scan this.", "Share the text") for w in words()))
+    # Sharing opens Android's own window. GitHub itself is not opened here: that would send it a made-up report.
+    report("shares the text", tap("Share the text", scroll=True)); time.sleep(1.5); shot("7-share")
+    front = shell("dumpsys activity activities | grep -iE 'ResumedActivity' | head -3"); report("in Android's own window", front.strip() != "" and PKG not in front, front.strip().splitlines()[0][:120] if front.strip() else "")  # A bare Android has only Bluetooth to share with, and goes there at once.; 
+    for _ in range(4):
+        if "Ready to print" in words(): break
+        shell("input keyevent BACK"); time.sleep(1)
+    report("not asked twice about the same page", "Ready to print" in words() and not any("test page come out" in w for w in words()))
+    # Further down than the list of documents, which has a "Test page" as well.
+    swipe(); swipe(); tap("Test page", scroll=True, last=True)
+    for _ in range(2): swipe(False)
+    until("the question again", lambda: any(w == "How did the test page come out?" for w in words()), 30)
+    report("good news", tap("It's good", scroll=True)); text = find(lambda w: w.startswith("Result: "), "the report"); report("the good report", "It came out right" in text)
+    shell("input keyevent BACK"); time.sleep(0.5)
+    usb.say("unplug"); until("unplugged", lambda: "not plugged" in status()["state"])
+    for _ in range(3): swipe(False)
+    report("Help leads to it as well", tap("Help", scroll=True) and tap("How did it go?", scroll=True)); time.sleep(0.6); shot("8-from-help")
 
 def run(usb):
     allow("LaserPrinter 4")

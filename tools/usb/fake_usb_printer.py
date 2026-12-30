@@ -17,7 +17,7 @@ VHCI = "/sys/devices/platform/vhci_hcd.0"
 ASLEEP = "--asleep" in sys.argv; DISC = "--disc" in sys.argv
 words = [a for a in sys.argv[1:] if not a.startswith("--")]
 OUT = words[0]
-ID = words[1] if len(words) > 1 else "MFG:Simulated;MDL:LaserPrinter 4;CMD:PJL,PCL,PCLXL,POSTSCRIPT;CLS:PRINTER;"
+ID = words[1] if len(words) > 1 else "MFG:Simulated;MDL:LaserPrinter 4;CMD:PJL,PCL,PCLXL,POSTSCRIPT;CLS:PRINTER;SERN:FAKE0001;"
 FIELD = dict(p.split(":", 1) for p in ID.split(";") if ":" in p)
 
 def text(s):

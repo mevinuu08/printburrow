@@ -18,6 +18,10 @@ class DeviceId(val raw: String) {
         return if (m.isEmpty()) nice else if (nice.isEmpty() || m.startsWith(nice, ignoreCase = true)) m else "$nice $m"
     }
 
+    /** What it says about its kind, without the serial number that many printers add. Only these fields: makers invent others. */
+    val anonymous: String get() = listOf("MFG" to maker, "MDL" to model, "CMD" to commands.joinToString(","), "CLS" to clean(fields["CLS"] ?: fields["CLASS"] ?: ""))
+        .filter { it.second.isNotEmpty() }.joinToString("") { (k, v) -> "$k:${v.filter { it.code in 32..126 }.take(160)};" }
+
     companion object {
         private fun clean(s: String) = s.filter { it.code in 32..126 }.trim().take(60)
 

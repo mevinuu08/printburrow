@@ -16,8 +16,8 @@ android {
         // Android 5.0 is the first version that can draw PDF pages by itself.
         minSdk = 21
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
     signingConfigs {
         if (keys.isNotEmpty()) create("release") {

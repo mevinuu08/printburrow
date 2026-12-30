@@ -35,7 +35,7 @@ import phoneprint.job.Job
 import phoneprint.job.JobState
 import java.net.Inet4Address
 
-enum class Place { HOME, DEVICES, SETTINGS, GUIDE }
+enum class Place { HOME, DEVICES, SETTINGS, GUIDE, REPORT }
 
 /** The one window of the app. Each place is built from scratch when shown; Home is rebuilt when something changes. */
 class MainActivity : Activity() {
@@ -116,6 +116,7 @@ class MainActivity : Activity() {
             Place.DEVICES -> { back(content, "Print from your devices"); Devices(this).fill(content) }
             Place.SETTINGS -> { back(content, "Settings"); Choices(this).fill(content) }
             Place.GUIDE -> { back(content, "Help"); Guide(this).fill(content) }
+            Place.REPORT -> { back(content, "How did it go?"); Letters(this).fill(content) }
         }
         frame.removeAllViews()
         frame.addView(scroll)
@@ -143,13 +144,14 @@ class MainActivity : Activity() {
         val jobs = hub.server.queue.list().reversed()
         val waiting = jobs.filter { it.state == JobState.HELD }.distinctBy { it.client }
         // Only rebuild when something really differs, so that a finger on a button is not disturbed.
-        val key = "${s.mood}${s.title}${hub.server.usable}${hub.server.announcedName}${hub.server.addresses}${hub.networkProblem}" + jobs.joinToString { "${it.id}${it.words}${it.state}" } + needs() + hub.server.queue.paused
+        val key = "${s.mood}${s.title}${hub.server.usable}${hub.server.announcedName}${hub.server.addresses}${hub.networkProblem}" + jobs.joinToString { "${it.id}${it.words}${it.state}" } + needs() + hub.server.queue.paused + hub.judged
         if (key == drawn) return
         drawn = key
         into.removeAllViews()
 
         waiting.forEach { into.put(askCard(it), 18) }
         action(s)?.let { into.put(it, 18) }
+        unjudged()?.let { into.put(judgeCard(it), 18) }
         if (s.mood != Mood.ASLEEP) {
             into.put(devicesCard(), 18)
             if (jobs.isNotEmpty()) into.put(jobsCard(jobs), 14)
@@ -207,6 +209,25 @@ class MainActivity : Activity() {
         put(row {
             put(button("Allow") { Thread { hub.allow(j.client) }.start() }, weight = 1f)
             put(button("Don't allow", Kind.QUIET) { Thread { hub.server.refuse(j.client) }.start() }, 10, weight = 1f)
+        }, 14)
+    }
+
+    /** A test page that is over, and that the person has not said anything about. */
+    private fun unjudged(): Job? = hub.server.trial?.job?.takeIf { it.id != hub.judged && (it.state == JobState.FAILED || it.state == JobState.DONE && !hub.settings.hidden("told ${hub.server.trial?.printer?.name}")) }
+
+    private fun judgeCard(j: Job) = card(Shape.CARD2, R.color.sand) {
+        fun write(o: phoneprint.Outcome?) { hub.judged = j.id; hub.letter = Letter(hub.server.trial!!, o); show(Place.REPORT) }
+        val done = j.state == JobState.DONE
+        put(heading(if (done) "How did the test page come out?" else "The test page did not print", 20f))
+        put(text(if (done) "Wait until it is out of the printer, then have a look." else "${j.words.trimEnd('.')}. If trying again does not help, a short report helps to solve it.", 15.5f), 6)
+        put(row {
+            if (done) {
+                put(button("It's good") { write(phoneprint.Outcome.GOOD) }, weight = 1f)
+                put(button("Not right", Kind.WARM) { write(null) }, 10, weight = 1f)
+            } else {
+                put(button("Write a report") { write(phoneprint.Outcome.NOTHING) }, weight = 1.3f)
+                put(button("Not now", Kind.QUIET) { hub.judged = j.id; home() }, 10, weight = 1f)
+            }
         }, 14)
     }
 
@@ -272,7 +293,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun go(vararg i: Intent) { for (x in i) try { startActivity(x); return } catch (e: ActivityNotFoundException) { } catch (e: SecurityException) { } }
+    fun go(vararg i: Intent) { for (x in i) try { startActivity(x); return } catch (e: ActivityNotFoundException) { } catch (e: SecurityException) { } }
 
     fun open(link: String) = try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) } catch (e: ActivityNotFoundException) { say(link) }
     fun say(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

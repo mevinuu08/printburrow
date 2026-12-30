@@ -38,6 +38,10 @@ class Hub private constructor(context: Context) {
     /** The main window is on screen, so there is no need for a notification about what it already shows. */
     @Volatile var visible = false
     @Volatile var service: PrintService? = null
+    /** What the person is writing about a printer. Kept while the screen turns. */
+    var letter: Letter? = null
+    /** The last test page that the person has said something about, or does not want to. */
+    var judged = 0
     val work = Handler(HandlerThread("control").apply { start() }.looper)
 
     val server = PrintServer(

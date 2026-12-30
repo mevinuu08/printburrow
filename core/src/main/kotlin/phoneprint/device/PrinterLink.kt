@@ -17,6 +17,8 @@ class PrinterGoneException(message: String = "The printer was unplugged") : IOEx
 /** A cable to a printer. The Android app has the USB one; tests use a pretend one. */
 interface PrinterLink : Closeable {
     val id: DeviceId
+    /** The numbers of the maker and the model on the cable, such as "03f0:2b17". */
+    val port: String get() = ""
 
     /**
      * Sends everything, waiting as long as the printer needs, for example while it has no paper.

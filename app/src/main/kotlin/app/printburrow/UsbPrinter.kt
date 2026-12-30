@@ -20,6 +20,7 @@ class UsbPrinter private constructor(val device: UsbDevice, private val connecti
     /** Not usable any more. Usually the cable was pulled, but some printers just stop answering. */
     @Volatile var gone = false; private set
     override var id: DeviceId = readId(); private set
+    override val port = String.format(java.util.Locale.ROOT, "%04x:%04x", device.vendorId, device.productId)
     /** Asks again, for printers whose answer changes. */
     fun askAgain(): DeviceId { if (!gone) id = readId(); return id }
 

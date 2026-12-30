@@ -18,6 +18,7 @@ import phoneprint.ipp.IppService
 import phoneprint.ipp.Origin
 import phoneprint.ipp.PrinterState
 import phoneprint.job.Connected
+import phoneprint.job.Job
 import phoneprint.job.JobOptions
 import phoneprint.job.PrintQueue
 import phoneprint.job.RefusedException
@@ -58,6 +59,9 @@ class PrintServer(
     @Volatile var config: ServerConfig = config; private set
     @Volatile var verdict: Verdict? = null; private set
     @Volatile var printerId: DeviceId? = null; private set
+    /** The latest test page, and what it was printed with. */
+    @Volatile var trial: Trial? = null; private set
+    @Volatile private var port = ""
     /** Why there is no printer, if there is more to say than that it is not plugged in. */
     @Volatile var absent = ""
     @Volatile var announcedName: String = config.name; private set
@@ -76,6 +80,7 @@ class PrintServer(
 
     fun connect(link: PrinterLink) {
         val id = link.id
+        port = link.port
         printerId = id
         verdict = Identify.check(id)
         configChanged()
@@ -84,6 +89,7 @@ class PrintServer(
 
     fun disconnect() {
         printerId = null
+        port = ""
         verdict = null
         queue.connect(null)
         configChanged()
@@ -280,17 +286,21 @@ class PrintServer(
     }
 
     /** Submits a document from this phone itself, or from the web page. */
-    fun submit(name: String, user: String, client: String, options: JobOptions, input: InputStream) {
+    fun submit(name: String, user: String, client: String, options: JobOptions, input: InputStream, begun: (Job) -> Unit = {}) {
         val held = mustAsk(client)
         val job = queue.create(name, user, client, options, held)
+        begun(job)
         if (held) ask(client, user)
         queue.receive(job, input)
     }
 
     fun printTestPage() {
         val a = abilities()
-        submit("Test page", "This phone", "127.0.0.1", JobOptions(), TestPage.pdf(a.makeAndModel, a.language?.label ?: "", a.paper, a.dpi, a.colour).inputStream())
+        submit("Test page", "This phone", "127.0.0.1", JobOptions(), TestPage.pdf(a.makeAndModel, a.language?.label ?: "", a.paper, a.dpi, a.colour).inputStream()) { trial = now(it) }
     }
+
+    /** The printer and the settings as they are now, for a report. */
+    fun now(testPage: Job? = null): Trial = abilities().let { Trial(testPage, printerId, port, it.language, config.language != null, it.dpi, it.paper, it.colour) }
 
     companion object {
         private const val DAY_MS = 24 * 3600_000L
