@@ -35,6 +35,11 @@ mkdir -p /tmp/pages && java -cp $CP phoneprint.Speed make /tmp/page-1.ppm /tmp/p
 java -cp $CP phoneprint.Speed time /tmp/pages
 ```
 
+## Documents that arrive slowly
+
+`ArrivalTest` in `core` hands over a document in pieces. On Android, `phone_test.py` does the same over the network with
+[check/slow_sender.py](check/slow_sender.py), which stops for a while in the middle of page 2, or hangs up there.
+
 ## Who reads the paper
 
 Our own code never checks itself: PCL is read by GhostPCL, PostScript by Ghostscript, and the pictures inside HP's

@@ -49,6 +49,10 @@ They must be on the same Wi-Fi as the old phone.
 
 On the old phone itself, share a PDF or photo to **Print here**.
 
+**Long documents:** when your device sends finished pages one by one, the first page prints while the rest is still on its way.
+Your device chooses how it sends. A PDF has to arrive completely before its first page can print. If the connection is lost half way, the pages that
+were already printed are good, and the app says how many there are.
+
 **Not in the list?** Guest Wi-Fi and a router setting called "AP isolation" keep devices apart. A VPN on your device can
 hide the printer too.
 
@@ -111,7 +115,7 @@ phones from about 2014.
 
 Tested so far, all with a pretend printer: real Android systems running on a computer (8.1, 9, 10, 11, 12, 14 and 15), and printing from Linux (CUPS) with
 every format that phones and computers use. Each page was turned back into a picture and compared with the original.
-Also tested: out of paper, cancelling, pulling the cable while printing, broken and hostile files, deep sleep and restarts.
+Also tested: documents that arrive slowly or only in part, out of paper, cancelling, pulling the cable while printing, broken and hostile files, deep sleep and restarts.
 
 Not tested:
 

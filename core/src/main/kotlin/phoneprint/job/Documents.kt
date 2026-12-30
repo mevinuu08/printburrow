@@ -4,14 +4,18 @@ import phoneprint.raster.DocumentException
 import phoneprint.raster.Media
 import phoneprint.raster.PageSource
 import phoneprint.raster.PwgReader
+import phoneprint.raster.RasterReader
 import phoneprint.raster.UrfReader
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 
 enum class Format(val mime: String) {
     PWG("image/pwg-raster"), URF("image/urf"), PDF("application/pdf"), JPEG("image/jpeg"), PNG("image/png"),
     /** Not announced to clients, but people do send them from the web page and from the phone. */
     WEBP("image/webp"), HEIC("image/heic");
+
+    val pageByPage get() = this == PWG || this == URF
 
     companion object {
         fun of(mime: String) = values().firstOrNull { it.mime.equals(mime, ignoreCase = true) }
@@ -45,29 +49,66 @@ interface Renderer {
     fun open(file: File, format: Format, target: RenderTarget): PageSource
 }
 
-internal fun openDocument(file: File, format: Format, target: RenderTarget, renderer: Renderer): PageSource = when (format) {
-    Format.PWG -> PwgReader(file.inputStream())
-    Format.URF -> UrfReader(file.inputStream())
-    else -> renderer.open(file, format, target)
+/** The formats that come page after page. The others can only be opened when all of the file is there. */
+internal fun pageByPage(input: InputStream, format: Format): RasterReader? = when (format) {
+    Format.PWG -> PwgReader(input)
+    Format.URF -> UrfReader(input)
+    else -> null
 }
 
-/** Copies with a limit, so that a client cannot fill the phone. */
-internal fun copyLimited(input: InputStream, file: File, limit: Long, fits: () -> Boolean = { true }): Long {
-    var total = 0L
-    var checked = 0L
-    file.outputStream().use { out ->
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            val n = input.read(buffer)
-            if (n < 0) break
+internal fun openDocument(file: File, format: Format, target: RenderTarget, renderer: Renderer): PageSource =
+    if (format.pageByPage) file.inputStream().let { input -> try { pageByPage(input, format)!! } catch (e: IOException) { input.close(); throw e } }
+    else renderer.open(file, format, target)
+
+/**
+ * A document on its way in. Everything that is read from it is in [file] by then, so whoever reads this can tell others
+ * how far the file is complete. With a limit, so that a client cannot fill the phone.
+ */
+internal class Arriving(private val input: InputStream, private val file: File, private val limit: Long, private val wanted: () -> Boolean, private val fits: () -> Boolean) : InputStream() {
+    private val out = file.outputStream()
+    private var checked = 0L
+    private var head = ByteArray(0)
+    private var headAt = 0
+    private val one = ByteArray(1)
+    var total = 0L; private set
+    /** Why it stopped arriving. Someone who only looks at the pages may take this for a damaged document. */
+    var failure: IOException? = null; private set
+
+    private fun take(b: ByteArray, off: Int, len: Int): Int {
+        failure?.let { throw it }
+        try {
+            val n = input.read(b, off, len)
+            if (n < 0) return n
             total += n
             if (total > limit) throw TooLargeException()
             if (total - checked > 1 shl 20) { checked = total; if (!fits()) throw DocumentException("Too many large documents are waiting") }
             if (file.parentFile!!.usableSpace < 30L * 1024 * 1024) throw DocumentException("The phone is out of storage space")
-            out.write(buffer, 0, n)
-        }
+            // The rest of a job that is over still has to be read, or the sender does not hear about it.
+            if (wanted()) out.write(b, off, n)
+            return n
+        } catch (e: IOException) { failure = e; throw e }
     }
-    return total
+
+    /** The first bytes, which are then read again. */
+    fun peek(size: Int): ByteArray {
+        val b = ByteArray(size)
+        var n = 0
+        while (n < size) { val got = take(b, n, size - n); if (got < 0) break; n += got }
+        head = b.copyOf(n)
+        return head
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (headAt == head.size) return take(b, off, len)
+        val n = minOf(len, head.size - headAt)
+        System.arraycopy(head, headAt, b, off, n)
+        headAt += n
+        return n
+    }
+    override fun read(): Int = if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 255
+
+    fun takeRest() { val b = ByteArray(64 * 1024); while (read(b, 0, b.size) >= 0) { } }
+    override fun close() = out.close()
 }
 
-class TooLargeException : java.io.IOException("The document is too large")
+class TooLargeException : IOException("The document is too large")

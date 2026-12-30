@@ -42,13 +42,20 @@ class Job(val id: Int, val name: String, val user: String, val client: String, v
     @Volatile var incoming = false; internal set
     @Volatile internal var cancelledAt = 0L
     internal var file: File? = null
+    /** For a document that comes page after page: how many pages have begun, and how many are all there. */
+    @Volatile internal var pagesBegun = 0
+    @Volatile internal var pagesHere = 0
+    /** Why the rest of a document that is already being printed will not come. */
+    internal var lost: String? = null
+    /** The printer has nothing to do until the next page is here. */
+    @Volatile internal var starved = false
     val cancelled get() = cancelledAt != 0L
 
     /** How it is going, for people. */
     val words: String get() = when (state) {
         JobState.WAITING -> if (incoming) "Arriving" else "Waiting"
         JobState.HELD -> message
-        JobState.PRINTING -> if (cancelled) "Stopping" else if (pagesDone > 0) "Printing, page ${pagesDone + 1}" else "Printing"
+        JobState.PRINTING -> if (cancelled) "Stopping" else if (starved) "Waiting for page ${pagesDone + 1} to arrive" else if (pagesDone > 0) "Printing, page ${pagesDone + 1}" else "Printing"
         JobState.STOPPED, JobState.FAILED -> message
         JobState.CANCELLED -> message.ifEmpty { "Cancelled" }
         JobState.DONE -> if (pagesDone == 1) "Printed, 1 page" else "Printed, $pagesDone pages"
@@ -76,6 +83,10 @@ class PrintQueue(
     private var nextId = 1
     private var printer: Connected? = null
     private var running = true
+    /** When a printer has waited this long for the next page, its job is ended. Printers give up by themselves too, and less neatly. */
+    @Volatile internal var patienceMs = 5_000L
+    /** How long the others wait for the next page of a slow document. */
+    @Volatile internal var othersWaitMs = 120_000L
     @Volatile var status: PortStatus? = null; private set
     @Volatile var paused = false
         set(value) { field = value; synchronized(lock) { lock.notifyAll() }; onChange() }
@@ -127,7 +138,10 @@ class PrintQueue(
         return job
     }
 
-    /** Stores the document. When this returns the job can print by itself. */
+    /**
+     * Stores the document. When this returns all of it is here. A document that comes page after page is printed
+     * while it arrives, but a page only once it is complete, so that a lost connection never leaves half a page.
+     */
     fun receive(job: Job, input: InputStream) = receive(job) { input }
 
     /** [open] may fail, for example on something that was said to be compressed and is not. Then the job fails too. */
@@ -138,18 +152,24 @@ class PrintQueue(
                 if (!job.incoming || job.file != null) throw RefusedException(false, "This job already has its document")
                 job.file = file
             }
-            job.bytes = copyLimited(open(), file, maxBytes()) { spaceFor(job) }
-            if (job.bytes == 0L) throw DocumentException("The document is empty")
-            val head = ByteArray(1024)
-            val n = file.inputStream().use { it.read(head) }
-            job.format = Format.sniff(head, n) ?: throw DocumentException("This kind of document is not supported")
+            Arriving(open(), file, maxBytes(), { !job.state.finished }) { spaceFor(job) }.use { arriving ->
+                val head = arriving.peek(1024)
+                val format = Format.sniff(head, head.size)
+                if (format?.pageByPage == true) {
+                    job.format = format
+                    // Damage is not reported here: the pages before it are good, and printing finds it again.
+                    try { pageByPage(arriving, format)!!.follow({ job.pagesBegun++; pageCame() }, { job.pagesHere++; pageCame() }) } catch (e: DocumentException) { arriving.failure?.let { throw it } }
+                }
+                arriving.takeRest()
+                job.bytes = arriving.total
+                if (job.bytes == 0L) throw DocumentException("The document is empty")
+                job.format = format ?: throw DocumentException("This kind of document is not supported")
+            }
         } catch (e: IOException) {
-            if (e !is RefusedException) finish(job, JobState.FAILED, e.message ?: "The document did not arrive")
-            file.delete()
+            if (e !is RefusedException) lose(job, file, if (e is DocumentException || e is TooLargeException) e.message!! else "The connection was lost while the document was arriving")
             throw e
         } catch (e: RuntimeException) {
-            finish(job, JobState.FAILED, "The document could not be read")
-            file.delete()
+            lose(job, file, "The document could not be read")
             throw IOException(e)
         }
         synchronized(lock) {
@@ -158,6 +178,50 @@ class PrintQueue(
             lock.notifyAll()
         }
         onChange()
+    }
+
+    private fun pageCame() = synchronized(lock) { lock.notifyAll() }
+
+    /** The rest of the document will not come. If it is being printed, the printing thread ends it, after the page it is at: the sender will probably send everything again. */
+    private fun lose(job: Job, file: File, why: String) = synchronized(lock) {
+        if (job.state == JobState.PRINTING || job.state == JobState.STOPPED) { job.lost = why; lock.notifyAll() } else { finish(job, JobState.FAILED, why); file.delete() }
+    }
+
+    /** Whether the next sheet of paper can be printed, when [done] pages have been. */
+    private fun sheetIsHere(job: Job, done: Int, setup: PrintSetup): Boolean {
+        if (!job.incoming) return true
+        if (job.format?.pageByPage != true || job.lost != null) return false
+        // Both sides, or the second could end up on a sheet of its own. The first side was not started without the second.
+        val need = if (!setup.duplex) done + 1 else done + 2 - done % 2
+        // Some printers want to know whether one, two or more pages follow.
+        return job.pagesHere >= need && (!setup.language.countsPages || job.pagesBegun >= done + 3)
+    }
+
+    /**
+     * Waits for the next sheet. False when the job was cancelled. [rest] is called when that takes long: the printer
+     * should then be left as after a finished job.
+     */
+    private fun awaitSheet(job: Job, done: Int, setup: PrintSetup, out: OutputStream, rest: () -> Unit): Boolean {
+        if (synchronized(lock) { sheetIsHere(job, done, setup) }) return true
+        out.flush() // The page before this one must not wait too.
+        val from = System.nanoTime()
+        try {
+            while (true) {
+                synchronized(lock) {
+                    while (true) {
+                        if (job.cancelled) return false
+                        if (sheetIsHere(job, done, setup)) return true
+                        job.lost?.let { throw DocumentException(it) }
+                        val waited = (System.nanoTime() - from) / 1_000_000
+                        if (waited >= othersWaitMs && jobs.any { it.state == JobState.WAITING && !it.incoming }) throw DocumentException("The document arrived too slowly, and others were waiting")
+                        if (!job.starved && waited >= patienceMs) { job.starved = true; break }
+                        lock.wait(if (job.starved) 1000 else patienceMs - waited)
+                    }
+                }
+                rest()
+                onChange()
+            }
+        } finally { job.starved = false }
     }
 
     /** Whether this job, with what has arrived of it, still fits next to the other waiting documents. */
@@ -215,7 +279,7 @@ class PrintQueue(
             synchronized(lock) {
                 while (running) {
                     target = printer
-                    job = if (target == null || paused) null else jobs.firstOrNull { it.state == JobState.WAITING && !it.incoming }
+                    job = if (target == null || paused) null else next(target!!)
                     if (job != null) break
                     // Something may have to be dropped after a while. With nothing there, a phone that waits all day can rest.
                     lock.wait(if (jobs.any { !it.state.finished }) 5_000 else 600_000)
@@ -236,7 +300,8 @@ class PrintQueue(
                 synchronized(lock) { if (printer === target) printer = null }
                 onChange()
             } catch (e: DocumentException) {
-                finish(j, JobState.FAILED, e.message ?: "The document could not be read")
+                val why = e.message ?: "The document could not be read"
+                finish(j, JobState.FAILED, if (j.lost == null || j.pagesDone == 0) why else "$why. Only ${if (j.pagesDone == 1) "the first page was" else "the first ${j.pagesDone} pages were"} printed.")
             } catch (e: IOException) {
                 log("job ${j.id}: $e")
                 finish(j, JobState.FAILED, "The printer stopped answering")
@@ -247,6 +312,12 @@ class PrintQueue(
                 finish(j, JobState.FAILED, "The document could not be printed")
             }
         }
+    }
+
+    /** Documents that are here go first, then one that is still arriving but has its first sheet. */
+    private fun next(printer: Connected): Job? {
+        val waiting = jobs.filter { it.state == JobState.WAITING }
+        return waiting.firstOrNull { !it.incoming } ?: waiting.firstOrNull { j -> j.pagesHere > 0 && printer.setup(j.options)?.let { sheetIsHere(j, 0, it) } == true }
     }
 
     /** Jobs that wait forever, for a document or for permission, are dropped. */
@@ -271,18 +342,17 @@ class PrintQueue(
                 if (job.cancelled) return
                 openDocument(job.file ?: return, job.format!!, target, renderer).use { doc ->
                     var number = 0
-                    var total = 0
                     while (!job.cancelled) {
+                        if (!awaitSheet(job, number, setup, out) { if (started && !setup.language.countsPages) { driver.end(out, setup); out.flush(); started = false } }) break
                         val page = doc.next() ?: break
-                        if (number == 0) total = doc.count ?: if (setup.language.countsPages) countPages(job, target) else 0
                         // Nothing is sent before the first page is known to be readable.
-                        if (number == 0) { driver.begin(out, setup); started = true }
+                        if (!started) { driver.begin(out, setup); started = true }
                         number++
                         if (++sheets > MAX_SHEETS) throw DocumentException("Stopped after $MAX_SHEETS pages")
                         if (number > Limits.MAX_PAGES) throw DocumentException("The document has more than ${Limits.MAX_PAGES} pages")
                         val fitted = FittedPage(page, media, setup.colour, job.options.fill && job.format != Format.PDF)
                         val guarded = Guarded(fitted, job)
-                        driver.page(out, setup, media, guarded, number, maxOf(0, total - number))
+                        driver.page(out, setup, media, guarded, number, maxOf(0, (doc.count ?: job.pagesBegun) - number))
                         guarded.broken?.let { throw it }
                         if (!job.cancelled) { job.pagesDone++; onChange() }
                     }
@@ -301,16 +371,6 @@ class PrintQueue(
             out.close()
             // Anything that ended half way: the next job must not be taken for the rest of this one.
             if (out.incomplete || !clean && !job.cancelled) printer.link.reset()
-        }
-    }
-
-    /** Raster documents do not say how many pages they have, so this reads through one. */
-    private fun countPages(job: Job, target: RenderTarget): Int {
-        val file = job.file ?: return 0
-        return openDocument(file, job.format!!, target, renderer).use { doc ->
-            var n = 0
-            while (!job.cancelled && try { doc.next() != null } catch (e: DocumentException) { false }) n++
-            n
         }
     }
 

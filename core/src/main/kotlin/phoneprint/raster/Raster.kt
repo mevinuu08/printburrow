@@ -58,6 +58,14 @@ class Bytes(private val from: InputStream) : Closeable {
             at += n; o += n
         }
     }
+    fun skip(count: Int) {
+        var left = count
+        while (left > 0) {
+            if (at == end && !more()) throw EOFException()
+            val n = minOf(left, end - at)
+            at += n; left -= n
+        }
+    }
     override fun close() = from.close()
 }
 
@@ -77,6 +85,19 @@ abstract class RasterReader(input: InputStream) : PageSource {
         p
     } catch (e: EOFException) {
         throw DocumentException("The document ended early")
+    }
+
+    /**
+     * Follows the document without unpacking it, to learn where its pages end while it is still arriving.
+     * Calls [begun] when a page has begun and [ended] when all of it is there.
+     */
+    fun follow(begun: () -> Unit, ended: () -> Unit) {
+        while (true) {
+            val p = next() as PackedPage? ?: return
+            begun()
+            try { p.pass() } catch (e: EOFException) { throw DocumentException("The document ended early") }
+            ended()
+        }
     }
 
     override fun close() = input.close()
@@ -100,6 +121,22 @@ abstract class RasterReader(input: InputStream) : PageSource {
         }
 
         fun skipRest() { while (rowsRead < height) advance() }
+
+        /** The whole page, by the same rules as [unpack] but only looking at the lengths. */
+        fun pass() {
+            while (rowsRead < height) {
+                rowsRead += input.byte() + 1
+                var at = 0
+                while (at < line.size) {
+                    val code = input.byte()
+                    if (code == 128 && clearCode) break
+                    val pixels = if (code < 128) code + 1 else 257 - code
+                    at += pixels * bytesPerPixel
+                    if (at > line.size) throw DocumentException("The document is damaged")
+                    input.skip(if (code < 128) bytesPerPixel else pixels * bytesPerPixel)
+                }
+            }
+        }
 
         private fun advance() {
             if (rowsRead >= height) throw IllegalStateException("page is finished")

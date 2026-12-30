@@ -177,6 +177,17 @@ def run(usb):
     dark = sum(got[0].convert("L").resize((40, 56)).getdata()) / 2240
     report("photo from the web page", s == "Printed, 1 page" and 40 < dark < 235, f"{s}, average grey {dark:.0f}")
 
+    # A document that comes page after page, with a long pause in the middle of page 2.
+    def slowly(*how):
+        before = newest()["id"]
+        t = threading.Thread(target=lambda: subprocess.run(["docker", "exec", "-i", CLIENT, "python3", "-", f"{IP}:8631", *how], stdin=open(HERE + "/check/slow_sender.py"), capture_output=True)); t.start()
+        return until("job", lambda: (lambda j: j if j["id"] > before else None)(newest()))["id"]
+    usb.mark(); i = slowly("9"); s = until("the wait for page 2", lambda: "page 2 to arrive" in job(i)["state"] and job(i)["state"], 8)
+    n = len(usb.printed()); shot("4-page-by-page"); report("page 1 is out while page 2 is still arriving", n == 1, f"{n} page, {s}")
+    s = done(i); n = len(usb.printed()); report("and then the rest", s == "Printed, 3 pages" and n == 3, f"{n} pages, {s}")
+    usb.mark(); i = slowly("3", "--break"); s = done(i); n = len(usb.printed())
+    report("the sender disappears in page 2", n == 1 and "Only the first page was printed" in s, f"{n} page, {s}")
+
     usb.say("paper off"); i = cups("pwg"); s = until("paper message", lambda: "paper" in job(i)["state"] and job(i)["state"])
     time.sleep(0.6); shot("4-no-paper"); report("says it is out of paper", True, s)
     # In capitals or not, the words must be on the screen itself.
