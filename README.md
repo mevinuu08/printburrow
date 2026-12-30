@@ -152,3 +152,5 @@ It builds on the work of others:
 - The documents used in the checks come from [CUPS](https://github.com/OpenPrinting/cups) (Apache 2.0).
 
 Not connected with Apple, Brother, Canon, Epson, Google, HP, Microsoft or any other company named here.
+
+<p align="center">Built with <a href="https://github.com/webbingerteam-design"><b>Webbinger Team</b></a></p>
