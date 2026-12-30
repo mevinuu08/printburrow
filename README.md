@@ -9,7 +9,7 @@ It is free, has no account and no ads, and works only inside your own network.
 
 > **Please read this first.** Version 1.0 has never been tried with a real printer or a real phone. It has been tested
 > on a computer with Android systems and pretend printers, and the pages come out right there. See
-> [what is not tested yet](#what-is-not-tested-yet). If you try it, please say how it went.
+> [what is not tested yet](#what-is-not-tested-yet). If you try it, please [say how it went](https://github.com/mevinuu08/printburrow/issues).
 
 ## What you need
 
@@ -94,7 +94,8 @@ HP once: the app shows you where, and remembers it.
 
 For Android 5 or later. It is not in the Play Store, so Android asks before installing.
 
-1. Copy the APK file to the phone, or download it there, and open it.
+1. On the old phone, open the [download page](https://github.com/mevinuu08/printburrow/releases/latest), tap the file that ends in
+   `.apk`, and open it.
 2. If Android asks, allow this browser or file app to install apps. Then press Install.
 
 **New Android rule:** since 30 September 2026, certified phones with Android 8 or later in Brazil, Indonesia, Singapore and
@@ -118,7 +119,7 @@ Not tested:
   drivers, which is a good sign, but not proof.
 - **Any real phone**, its adapter, its charging, or the battery savers that some phone makers add.
 - **A real iPhone, Mac, Windows PC or Chromebook.** The app follows what these are documented to need.
-- Android 5, 6, 7 and 16.
+- Android 5, 6, 7, 13 and 16.
 - Two-sided printing on real paper.
 
 ## Building it
