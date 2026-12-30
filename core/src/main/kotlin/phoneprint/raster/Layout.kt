@@ -57,6 +57,9 @@ class FittedPage(private val source: Page, media: Media, private val colour: Boo
     private var scaled = ByteArray(0)
     private var lastFrom = -1
     private var lastTo = -1
+    /** Whether [line] and what was drawn from it are white. */
+    private var lineWhite = false
+    private var drawnWhite = false
 
     init {
         val realWidth = source.width.toDouble() / source.dpiX * media.dpi
@@ -80,9 +83,11 @@ class FittedPage(private val source: Page, media: Media, private val colour: Boo
 
     override fun read(row: ByteArray) {
         val at = y++ - top
-        if (at < 0 || at >= drawnHeight) { row.fill(-1); return }
+        if (at < 0 || at >= drawnHeight) { row.fill(-1); white = true; return }
         val drawn = drawLine(at)
         taken = at + 1
+        white = drawnWhite
+        if (white) { row.fill(-1); return }
         val skip = max(0, -left)
         val start = max(0, left)
         val count = min(drawnWidth - skip, width - start)
@@ -93,18 +98,23 @@ class FittedPage(private val source: Page, media: Media, private val colour: Boo
     }
 
     private fun drawLine(at: Int): ByteArray {
-        if (direct) { sourceLine(); return line }
+        if (direct) { sourceLine(); drawnWhite = lineWhite; return line }
         val from = (at.toLong() * source.height / drawnHeight).toInt()
         val to = max(from + 1, ((at + 1L) * source.height / drawnHeight).toInt())
         if (from == lastFrom && to == lastTo) return scaled // Enlarging: the same source line again.
         val rows = to - from
         // When enlarging, `from` can still be the line read last time.
-        if (rows == 1) { if (from >= lastTo) sourceLine(); for (i in line.indices) sums[i] = line[i].toInt() and 255 }
-        else {
-            sums.fill(0)
-            for (r in from until to) { if (r >= lastTo) sourceLine(); for (i in line.indices) sums[i] += line[i].toInt() and 255 }
+        val line = line; val sums = sums; val scaled = scaled
+        var blank = 0 // White lines so far, as long as there are no others.
+        for (r in from until to) {
+            if (r >= lastTo) sourceLine()
+            if (lineWhite && blank == r - from) { blank++; continue }
+            if (blank == r - from) sums.fill(255 * blank)
+            for (i in line.indices) sums[i] += line[i].toInt() and 255
         }
         lastFrom = from; lastTo = to
+        drawnWhite = blank == rows
+        if (drawnWhite) return scaled // Not looked at.
         val s = spans!!
         for (x in 0 until drawnWidth) {
             val a = s[x]; val b = max(a + 1, s[x + 1])
@@ -120,8 +130,12 @@ class FittedPage(private val source: Page, media: Media, private val colour: Boo
 
     /** Reads one line, changed to grey or RGB as the printer needs. */
     private fun sourceLine() {
-        if (source.channels == channels) { source.read(line); return }
+        if (source.channels == channels) { source.read(line); lineWhite = source.white; return }
         source.read(input)
+        val before = lineWhite
+        lineWhite = source.white
+        if (lineWhite) { if (!before) line.fill(-1); return }
+        val line = line; val input = input
         if (colour) for (x in 0 until source.width) { val v = input[x]; line[x * 3] = v; line[x * 3 + 1] = v; line[x * 3 + 2] = v }
         else for (x in 0 until source.width) {
             line[x] = ((input[x * 3].toInt() and 255) * 77 + (input[x * 3 + 1].toInt() and 255) * 150 + (input[x * 3 + 2].toInt() and 255) * 29 shr 8).toByte()
@@ -138,9 +152,11 @@ class Dither(private val width: Int) {
     private var next = IntArray(width + 2)
     private var leftToRight = true
 
-    /** Writes one bit per pixel to [bits], 1 is black. Returns false when the line is all white. */
-    fun line(grey: ByteArray, bits: ByteArray): Boolean {
+    /** Writes one bit per pixel to [bits], 1 is black. Returns false when the line is all white. [white]: it is known to be. */
+    fun line(grey: ByteArray, bits: ByteArray, white: Boolean = false): Boolean {
         bits.fill(0)
+        if (white) { errors.fill(0); leftToRight = !leftToRight; return false }
+        val errors = errors; val next = next
         next.fill(0)
         var any = false
         var x = if (leftToRight) 0 else width - 1
@@ -161,11 +177,8 @@ class Dither(private val width: Int) {
             }
             x += step
         }
-        val t = errors; errors = next; next = t
+        this.errors = next; this.next = errors
         leftToRight = !leftToRight
         return any
     }
-
-    /** Must be called for lines that are known to be white and skipped. */
-    fun reset() { errors.fill(0); next.fill(0) }
 }

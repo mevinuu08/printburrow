@@ -23,6 +23,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
+import phoneprint.job.Ahead
 import phoneprint.job.Format
 import phoneprint.job.RenderTarget
 import phoneprint.job.Renderer
@@ -54,6 +55,8 @@ private const val MARK_PAGE = 1
 private const val MARK_END = 0
 private const val MARK_ERROR = 2
 private const val MARK_COUNT = 3
+private const val ROW_WHITE: Byte = 0
+private const val ROW_DOTS: Byte = 1
 private const val PAGE_NS = 180_000_000_000L
 private const val ALL_NS = 2 * 3600_000_000_000L
 
@@ -152,7 +155,11 @@ class SafeRenderer(private val context: Context) : Renderer {
 
         private inner class RemotePage(w: Int, h: Int, dpi: Int) : Page(w, h, dpi, dpi, if (target.colour) 3 else 1) {
             private var left = h
-            override fun read(row: ByteArray) { this@Remote.read { it.readFully(row, 0, stride) }; left-- }
+            override fun read(row: ByteArray) {
+                // White rows come as one byte.
+                this@Remote.read { white = it.readByte() == ROW_WHITE; if (white) row.fill(-1) else it.readFully(row, 0, stride) }
+                left--
+            }
             fun skipRest() { val row = ByteArray(stride); while (left > 0) read(row) }
         }
 
@@ -196,21 +203,30 @@ class DrawingService : Service() {
     }
 
     private fun draw(document: ParcelFileDescriptor, format: Format, target: RenderTarget, to: ParcelFileDescriptor) {
-        DataOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(to).buffered(256 * 1024)).use { out ->
+        val pipe = ParcelFileDescriptor.AutoCloseOutputStream(to)
+        // Up to 8 MB ahead: the next part of the page is drawn while the last one is being printed.
+        val ahead = Ahead(min(128, memory.memoryClass), "drawn") { b, n -> pipe.write(b, 0, n) }
+        val out = DataOutputStream(ahead)
+        try {
             try {
                 if (format == Format.PDF) pdf(document, target, out) else photo(document, target, out)
                 out.writeInt(MARK_END)
             } catch (e: DocumentException) { out.writeInt(MARK_ERROR); out.writeUTF(e.message ?: "") }
-            catch (e: IOException) { /* The other side has stopped listening. */ }
             catch (e: OutOfMemoryError) { out.writeInt(MARK_ERROR); out.writeUTF("This document is too large for this phone's memory") }
-        }
+            out.flush()
+        } catch (e: IOException) { /* The other side has stopped listening. */ }
+        finally { ahead.close(); pipe.close() }
     }
 
-    /** Memory for one strip of a page. Pages are drawn in strips, because a whole one at 600 dpi needs 140 MB. */
+    private val memory get() = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+
+    /**
+     * Memory for one strip of a page. Pages are drawn in strips, because a whole one at 600 dpi needs 140 MB. Larger strips
+     * were tried and are not faster, and the printer would have to wait longer for the first one.
+     */
     private fun rowsInStrip(width: Int, height: Int): Int {
-        val memory = getSystemService(ACTIVITY_SERVICE) as ActivityManager
         val room = min(48L, max(8L, memory.memoryClass / 6L)) * 1024 * 1024
-        return (room / (width * 4L)).toInt().coerceIn(64, height)
+        return (room / (width * 4L)).toInt().coerceIn(min(64, height), height)
     }
 
     private fun pdf(document: ParcelFileDescriptor, target: RenderTarget, out: DataOutputStream) {
@@ -259,7 +275,6 @@ class DrawingService : Service() {
         if (sw <= 0 || sh <= 0) throw DocumentException("This picture is damaged, or of a kind this phone cannot read")
         val media = target.media
         // Only as many pixels as the paper can show, and as the memory can hold.
-        val memory = getSystemService(ACTIVITY_SERVICE) as ActivityManager
         val room = min(160L, max(24L, memory.memoryClass / 2L)) * 1024 * 1024 / 4
         val long = max(media.width, media.height); val short = min(media.width, media.height)
         var sample = 1
@@ -310,22 +325,28 @@ class DrawingService : Service() {
         private val width = strip.width
         private val some = 32
         private val pixels = IntArray(width * some)
-        private val bytes = ByteArray(width * some * if (colour) 3 else 1)
+        private val bytes = ByteArray(1 + width * if (colour) 3 else 1).also { it[0] = ROW_DOTS }
 
         fun send(rows: Int) {
             var y = 0
             while (y < rows) {
                 val n = min(some, rows - y)
                 strip.getPixels(pixels, 0, width, 0, y, width, n)
-                var o = 0
-                for (i in 0 until width * n) {
-                    val p = pixels[i]
-                    if (colour) { bytes[o++] = (p shr 16).toByte(); bytes[o++] = (p shr 8).toByte(); bytes[o++] = p.toByte() }
-                    else bytes[o++] = (((p shr 16 and 255) * 77 + (p shr 8 and 255) * 150 + (p and 255) * 29) shr 8).toByte()
-                }
-                out.write(bytes, 0, o)
+                for (r in 0 until n) row(r * width)
                 y += n
             }
+        }
+
+        private fun row(start: Int) {
+            val pixels = pixels; val bytes = bytes
+            val end = start + width
+            var i = start
+            while (i < end && pixels[i] == Color.WHITE) i++
+            if (i == end) return out.write(ROW_WHITE.toInt())
+            var o = 1
+            if (colour) for (at in start until end) { val p = pixels[at]; bytes[o] = (p shr 16).toByte(); bytes[o + 1] = (p shr 8).toByte(); bytes[o + 2] = p.toByte(); o += 3 }
+            else for (at in start until end) { val p = pixels[at]; bytes[o++] = (((p shr 16 and 255) * 77 + (p shr 8 and 255) * 150 + (p and 255) * 29) shr 8).toByte() }
+            out.write(bytes, 0, o)
         }
     }
 }

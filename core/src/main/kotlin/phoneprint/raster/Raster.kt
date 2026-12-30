@@ -1,7 +1,6 @@
 package phoneprint.raster
 
 import java.io.Closeable
-import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
@@ -12,6 +11,8 @@ class DocumentException(message: String) : IOException(message)
 /** One page, read from top to bottom. [channels] is 1 for grey (0 is black) or 3 for RGB, one byte each. */
 abstract class Page(val width: Int, val height: Int, val dpiX: Int, val dpiY: Int, val channels: Int) {
     val stride get() = width * channels
+    /** The line read last is known to be white paper. Most of a page is, and then there is less to do. False when not sure. */
+    var white = false; protected set
     /** Fills [row] with the next line. Called exactly [height] times at most. */
     abstract fun read(row: ByteArray)
 }
@@ -34,9 +35,35 @@ object Limits {
     }
 }
 
+internal fun ByteArray.isWhite(): Boolean { for (b in this) if (b != WHITE) return false; return true }
+private const val WHITE: Byte = -1
+
+/** Reads small pieces quickly. Java's own streams take a lock for every byte. */
+class Bytes(private val from: InputStream) : Closeable {
+    private val buffer = ByteArray(64 * 1024)
+    private var at = 0
+    private var end = 0
+
+    private fun more(): Boolean { at = 0; end = maxOf(0, from.read(buffer, 0, buffer.size)); return end > 0 }
+    /** The next byte, or -1 at the end. */
+    fun read(): Int = if (at < end || more()) buffer[at++].toInt() and 255 else -1
+    fun byte(): Int = read().also { if (it < 0) throw EOFException() }
+    fun int(): Int = (byte() shl 24) or (byte() shl 16) or (byte() shl 8) or byte()
+    fun fill(b: ByteArray, off: Int = 0, len: Int = b.size) {
+        var o = off; val stop = off + len
+        while (o < stop) {
+            if (at == end && !more()) throw EOFException()
+            val n = minOf(stop - o, end - at)
+            System.arraycopy(buffer, at, b, o, n)
+            at += n; o += n
+        }
+    }
+    override fun close() = from.close()
+}
+
 /** What both raster formats share: rows packed as repeats, and a page that must be finished before the next. */
 abstract class RasterReader(input: InputStream) : PageSource {
-    protected val input = DataInputStream(input.buffered(64 * 1024))
+    protected val input = Bytes(input)
     private var current: PackedPage? = null
     private var pages = 0
 
@@ -61,13 +88,15 @@ abstract class RasterReader(input: InputStream) : PageSource {
         private val convert: (line: ByteArray, row: ByteArray) -> Unit,
     ) : Page(width, height, dpiX, dpiY, channels) {
         private val line = ByteArray(lineBytes)
-        private val unpacked = ByteArray(width * channels)
+        private val unpacked = if (convert === copy) line else ByteArray(width * channels)
+        private var blankLine = false
         private var repeats = 0
         private var rowsRead = 0
 
         override fun read(row: ByteArray) {
             advance()
             System.arraycopy(unpacked, 0, row, 0, unpacked.size)
+            white = blankLine
         }
 
         fun skipRest() { while (rowsRead < height) advance() }
@@ -76,9 +105,10 @@ abstract class RasterReader(input: InputStream) : PageSource {
             if (rowsRead >= height) throw IllegalStateException("page is finished")
             try {
                 if (repeats == 0) {
-                    repeats = input.readUnsignedByte() + 1
+                    repeats = input.byte() + 1
                     unpack()
-                    convert(line, unpacked)
+                    if (unpacked !== line) convert(line, unpacked)
+                    blankLine = unpacked.isWhite()
                 }
             } catch (e: EOFException) {
                 throw DocumentException("The document ended early")
@@ -90,19 +120,23 @@ abstract class RasterReader(input: InputStream) : PageSource {
         private fun unpack() {
             var at = 0
             while (at < line.size) {
-                val code = input.readUnsignedByte()
+                val code = input.byte()
                 if (code == 128 && clearCode) { line.fill(blank, at, line.size); return }
                 if (code < 128) {
                     val end = at + (code + 1) * bytesPerPixel
                     if (end > line.size) throw DocumentException("The document is damaged")
-                    input.readFully(line, at, bytesPerPixel)
-                    // Copy the pixel forward over the whole run.
-                    for (i in at + bytesPerPixel until end) line[i] = line[i - bytesPerPixel]
+                    if (bytesPerPixel == 1) line.fill(input.byte().toByte(), at, end)
+                    else {
+                        input.fill(line, at, bytesPerPixel)
+                        // Copy the pixel forward over the whole run, twice as much each time.
+                        var done = bytesPerPixel
+                        while (done < end - at) { val n = minOf(done, end - at - done); System.arraycopy(line, at, line, at + done, n); done += n }
+                    }
                     at = end
                 } else {
                     val end = at + (257 - code) * bytesPerPixel
                     if (end > line.size) throw DocumentException("The document is damaged")
-                    input.readFully(line, at, end - at)
+                    input.fill(line, at, end - at)
                     at = end
                 }
             }
@@ -130,7 +164,7 @@ abstract class RasterReader(input: InputStream) : PageSource {
 class PwgReader(input: InputStream) : RasterReader(input) {
     init {
         val magic = ByteArray(4)
-        try { this.input.readFully(magic) } catch (e: EOFException) { throw DocumentException("The document is empty") }
+        try { this.input.fill(magic) } catch (e: EOFException) { throw DocumentException("The document is empty") }
         if (String(magic, Charsets.ISO_8859_1) != "RaS2") throw DocumentException("This is not a PWG Raster document")
     }
 
@@ -139,7 +173,7 @@ class PwgReader(input: InputStream) : RasterReader(input) {
         val first = input.read()
         if (first < 0) return null
         h[0] = first.toByte()
-        input.readFully(h, 1, h.size - 1)
+        input.fill(h, 1, h.size - 1)
         fun u32(at: Int) = ((h[at].toLong() and 255) shl 24) or ((h[at + 1].toLong() and 255) shl 16) or ((h[at + 2].toLong() and 255) shl 8) or (h[at + 3].toLong() and 255)
         val dpiX = u32(276); val dpiY = u32(280)
         val width = u32(372); val height = u32(376)
@@ -173,9 +207,9 @@ class UrfReader(input: InputStream) : RasterReader(input) {
     init {
         val magic = ByteArray(8)
         try {
-            this.input.readFully(magic)
+            this.input.fill(magic)
             // The page count. Some senders write 0 when they do not know it, so it is not trusted.
-            this.input.readInt()
+            this.input.int()
         } catch (e: EOFException) { throw DocumentException("The document is empty") }
         if (String(magic, 0, 7, Charsets.ISO_8859_1) != "UNIRAST") throw DocumentException("This is not an Apple Raster document")
     }
@@ -184,7 +218,7 @@ class UrfReader(input: InputStream) : RasterReader(input) {
         val bits = input.read()
         if (bits < 0) return null
         val h = ByteArray(31)
-        input.readFully(h)
+        input.fill(h)
         fun u32(at: Int) = ((h[at - 1].toLong() and 255) shl 24) or ((h[at].toLong() and 255) shl 16) or ((h[at + 1].toLong() and 255) shl 8) or (h[at + 2].toLong() and 255)
         val space = h[0].toInt()
         val width = u32(12); val height = u32(16); val dpi = u32(20)

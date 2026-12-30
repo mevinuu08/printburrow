@@ -22,6 +22,19 @@ docker build -t pps-server -f tools/client/Dockerfile.server tools/client
 export GPCL6=/path/to/gpcl6      # from https://ghostscript.com/releases/gpcldnld.html
 ```
 
+## How fast it is
+
+`Speed` in the tests of `core` is a stopwatch: it prints 600 dpi pages in every printer language, and shows the time and
+a fingerprint of the bytes. After a change that should only be faster, the fingerprints must be the same.
+
+```bash
+./gradlew :core:testClasses
+CP=core/build/classes/kotlin/main:core/build/classes/kotlin/test:/path/to/kotlin-stdlib.jar
+pdftoppm -r 600 -l 1 tools/documents/onepage-a4.pdf /tmp/page
+mkdir -p /tmp/pages && java -cp $CP phoneprint.Speed make /tmp/page-1.ppm /tmp/pages/page.pwg 600
+java -cp $CP phoneprint.Speed time /tmp/pages
+```
+
 ## Who reads the paper
 
 Our own code never checks itself: PCL is read by GhostPCL, PostScript by Ghostscript, and the pictures inside HP's

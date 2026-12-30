@@ -84,6 +84,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("place", place.name) }
     override fun onStart() { super.onStart(); choosing = false; hub.main.removeCallbacks(unseen); hub.visible = true; hub.listen(redraw); Hub.wake(this); hub.service?.lookAgain(); drawn = ""; redraw() }
     // No notification on top of the list of files, about what the person is just doing.
+    override fun onUserInteraction() { super.onUserInteraction(); picture?.stir() }
     override fun onStop() { hub.visible = choosing && !isFinishing; if (hub.visible) hub.main.postDelayed(unseen, 120_000); hub.forget(redraw); super.onStop() }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); hub.service?.lookAgain() }
     override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) { drawn = ""; redraw() }

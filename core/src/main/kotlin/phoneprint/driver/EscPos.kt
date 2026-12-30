@@ -33,7 +33,7 @@ object EscPos : Driver {
             var any = false
             for (i in 0 until lines) {
                 page.read(grey)
-                if (dither.line(grey, bits)) any = true
+                if (dither.line(grey, bits, page.white)) any = true
                 System.arraycopy(bits, 0, band, i * across, minOf(bits.size, across))
             }
             y += lines

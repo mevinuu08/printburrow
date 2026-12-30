@@ -85,6 +85,7 @@ internal class Jbig(private val width: Int, private val height: Int, private val
 
     // The picture. The template has one movable pixel, which helps with regular dot patterns.
     private var above = ByteArray(across)
+    private var aboveWhite = true
     private var y = 0
     private var moved = 0
     private var wasSame = false
@@ -93,17 +94,44 @@ internal class Jbig(private val width: Int, private val height: Int, private val
     private var decided = false
     private var moveTo = -1
 
-    /** Adds the next line. 1 is black. The array may be used again by the caller. */
-    fun line(bits: ByteArray) {
+    /** Adds the next line. 1 is black. The array may be used again by the caller. [white]: it has no black at all. */
+    fun line(bits: ByteArray, white: Boolean = false) {
         if (y % STRIPE == 0) { startCoder(); hits.fill(0); seen = 0; decided = !movable; moveTo = -1 }
         if (!decided && seen > 2048) { decide(); decided = true }
         var same = true
-        for (i in 0 until across) if (bits[i] != above[i]) { same = false; break }
+        if (!white || !aboveWhite) for (i in 0 until across) if (bits[i] != above[i]) { same = false; break }
+        aboveWhite = white
         code(REPEAT, if (same == wasSame) 1 else 0)
         wasSame = same
-        if (!same) { pixels(bits); System.arraycopy(bits, 0, above, 0, across) }
+        if (!same) { if (moved == 0 && decided) plain(bits) else pixels(bits); System.arraycopy(bits, 0, above, 0, across) }
         y++
         if (y % STRIPE == 0 || y == height) endStripe()
+    }
+
+    /** The same as [pixels] for the usual case, with the coder's quick way out written in: 9 of 10 dots need no more. */
+    private fun plain(bits: ByteArray) {
+        val above = above; val states = states; val sizes = SIZE
+        val last = across - 1
+        var here = 0
+        var up = (above[0].toInt() and 255) shl 8
+        var a = a
+        for (i in 0..last) {
+            here = here or (bits[i].toInt() and 255)
+            if (i < last) up = up or (above[i + 1].toInt() and 255)
+            var n = 8
+            while (n-- > 0) {
+                here = here shl 1; up = up shl 1
+                val pixel = here shr 8 and 1
+                val context = (up shr 10 and 0x3f0) or (here shr 9 and 0xf)
+                val s = states[context].toInt()
+                val rest = a - sizes[s and 0x7f]
+                if (rest >= 0x8000 && (s shr 7 and 1) == pixel) { a = rest; continue }
+                this.a = a
+                code(context, pixel)
+                a = this.a
+            }
+        }
+        this.a = a
     }
 
     private fun pixels(bits: ByteArray) {

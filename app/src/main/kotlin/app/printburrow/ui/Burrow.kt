@@ -15,6 +15,7 @@ import android.view.View
 import app.printburrow.Mood
 import app.printburrow.R
 import kotlin.math.PI
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -24,7 +25,7 @@ import kotlin.math.sin
  */
 class Burrow(context: Context) : View(context) {
     var mood = Mood.WAITING
-        set(v) { if (field != v) { field = v; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO; invalidate() } }
+        set(v) { if (field != v) { field = v; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO; stir() } }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
@@ -44,12 +45,31 @@ class Burrow(context: Context) : View(context) {
         return off || (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isPowerSaveMode
     }
     private var frozen = true
-    override fun onWindowVisibilityChanged(v: Int) { super.onWindowVisibilityChanged(v); shown = v == VISIBLE; if (shown) { frozen = still(); invalidate() } }
+
+    // Time in the picture. It runs slower and slower and stops when nothing has happened for a while: drawing it all day
+    // would keep an old phone warm for nothing.
+    private var time = 0.0
+    private var pace = 0f
+    private var drawnAt = 0L
+    private var stirredAt = 0L
+    /** Something happened: move for a while. */
+    fun stir() { stirredAt = SystemClock.uptimeMillis(); invalidate() }
+    private fun moment(): Float {
+        val now = SystemClock.uptimeMillis()
+        val passed = (now - drawnAt).coerceIn(0, 100) / 1000f
+        drawnAt = now
+        val awake = mood == Mood.BUSY || now - stirredAt < AWAKE_MS
+        pace = if (awake) min(1f, pace + passed / 0.8f) else max(0f, pace - passed / 4f)
+        time = (time + passed * pace) % 3600
+        return time.toFloat()
+    }
+
+    override fun onWindowVisibilityChanged(v: Int) { super.onWindowVisibilityChanged(v); shown = v == VISIBLE; if (shown) { frozen = still(); stir() } }
 
     override fun onMeasure(w: Int, h: Int) { val width = MeasureSpec.getSize(w); setMeasuredDimension(width, min(dp(236), (width * 0.6f).toInt())) }
 
     override fun onDraw(c: Canvas) {
-        val t = if (frozen) 0f else (SystemClock.uptimeMillis() % 3_600_000) / 1000f
+        val t = if (frozen) 0f else moment()
         val w = width.toFloat(); val h = height.toFloat()
         val u = h / 100f // Everything below is drawn on a field 100 high.
         val mid = w / 2 / u
@@ -123,6 +143,8 @@ class Burrow(context: Context) : View(context) {
         // The field ends in a soft line, not a straight one.
         path.reset(); path.moveTo(-5f, 106f); path.lineTo(-5f, 95.5f); path.cubicTo(mid * 0.5f, 99f, mid * 0.8f, 100.5f, mid * 1.1f, 98.5f); path.cubicTo(mid * 1.5f, 96f, mid * 1.8f, 97f, mid * 2 + 5, 99.5f); path.lineTo(mid * 2 + 5, 106f); path.close()
         fill.color = back; shape()
-        if (shown && !frozen) postInvalidateDelayed(if (mood == Mood.BUSY) 33 else 50)
+        if (shown && !frozen && pace > 0f) postInvalidateDelayed(if (mood == Mood.BUSY) 33 else 50)
     }
+
+    private companion object { const val AWAKE_MS = 20_000L }
 }

@@ -27,8 +27,10 @@ object PostScript : Driver {
         val a85 = Ascii85(out)
         val row = ByteArray(page.stride)
         val packed = ByteArray(packBitsRoom(row.size))
+        val blank = packed.copyOf(packBits(ByteArray(row.size) { -1 }, row.size, packed))
         repeat(page.height) {
             page.read(row)
+            if (page.white) { a85.write(blank, blank.size); return@repeat }
             a85.write(packed, packBits(row, row.size, packed))
         }
         a85.write(byteArrayOf(-128), 1) // end of run-length data
@@ -52,8 +54,15 @@ object PostScript : Driver {
         private var column = 0
 
         fun write(b: ByteArray, n: Int) {
-            for (i in 0 until n) {
-                word = (word shl 8) or (b[i].toLong() and 255)
+            var i = 0
+            while (i < n) {
+                if (count == 0 && i + 4 <= n) {
+                    word = ((b[i].toLong() and 255) shl 24) or ((b[i + 1].toLong() and 255) shl 16) or ((b[i + 2].toLong() and 255) shl 8) or (b[i + 3].toLong() and 255)
+                    i += 4
+                    group(5); word = 0
+                    continue
+                }
+                word = (word shl 8) or (b[i++].toLong() and 255)
                 if (++count == 4) { group(5); word = 0; count = 0 }
             }
         }
@@ -61,8 +70,21 @@ object PostScript : Driver {
         private fun group(chars: Int) {
             if (used + 8 > buffer.size) flush()
             if (chars == 5 && word == 0L) { put('z'.code); return }
-            var div = 85L * 85 * 85 * 85
-            repeat(chars) { put(33 + (word / div % 85).toInt()); div /= 85 }
+            // Dividing by a fixed number is much faster than by a changing one, and the top digit makes the rest fit an Int.
+            val high = (word / 52200625).toInt()
+            val rest = (word - high * 52200625L).toInt()
+            val d3 = rest / 85; val d2 = d3 / 85; val d1 = d2 / 85
+            val c0 = 33 + high; val c1 = 33 + d1; val c2 = 33 + d2 - d1 * 85; val c3 = 33 + d3 - d2 * 85; val c4 = 33 + rest - d3 * 85
+            if (chars == 5 && column in 1..95) {
+                val b = buffer; val u = used
+                b[u] = c0.toByte(); b[u + 1] = c1.toByte(); b[u + 2] = c2.toByte(); b[u + 3] = c3.toByte(); b[u + 4] = c4.toByte()
+                used = u + 5; column += 5
+                return
+            }
+            put(c0); put(c1)
+            if (chars > 2) put(c2)
+            if (chars > 3) put(c3)
+            if (chars > 4) put(c4)
         }
 
         private fun put(c: Int) {

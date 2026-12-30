@@ -14,6 +14,8 @@ import java.io.OutputStream
  * edge, so that is also our margin.
  */
 object Pcl5 : Driver {
+    private val EMPTY = "\u001b*b0W".toByteArray()
+
     override fun media(setup: PrintSetup): Media {
         val side = if (setup.paper.width == 21590) 635 else 601
         return Media(setup.paper, side, 423, side, 423, setup.dpi)
@@ -36,9 +38,10 @@ object Pcl5 : Driver {
         out.ascii("\u001b*p0x${media.y}Y\u001b*r0F\u001b*r${page.width}s${page.height}T\u001b*r1A\u001b*b2M")
         repeat(page.height) {
             page.read(grey)
-            val n = if (dither.line(grey, bits)) packBits(bits, usedLength(bits), packed) else 0
+            if (!dither.line(grey, bits, page.white)) { out.write(EMPTY); return@repeat }
+            val n = packBits(bits, usedLength(bits), packed)
             out.ascii("\u001b*b${n}W")
-            if (n > 0) out.write(packed, 0, n)
+            out.write(packed, 0, n)
         }
         out.ascii("\u001b*rB\u000c")
     }

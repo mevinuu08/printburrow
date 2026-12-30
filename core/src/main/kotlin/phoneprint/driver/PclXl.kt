@@ -46,12 +46,17 @@ object PclXl : Driver {
         val row = ByteArray(page.stride)
         val padded = ByteArray((page.stride + 3) and -4)
         val packed = ByteArray(packBitsRoom(padded.size))
+        // A white line is always the same.
+        System.arraycopy(ByteArray(row.size) { -1 }, 0, padded, 0, row.size)
+        val blank = packed.copyOf(packBits(padded, padded.size, packed))
+        val band = ByteArrayOutputStream(64 * 1024)
         var y = 0
         while (y < page.height) {
             val lines = minOf(BAND, page.height - y)
-            val band = ByteArrayOutputStream(64 * 1024)
+            band.reset()
             repeat(lines) {
                 page.read(row)
+                if (page.white) { band.write(blank, 0, blank.size); return@repeat }
                 System.arraycopy(row, 0, padded, 0, row.size)
                 band.write(packed, 0, packBits(padded, padded.size, packed))
             }

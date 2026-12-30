@@ -120,6 +120,7 @@ class PrintQueue(
                 it.incoming = true
                 if (held) { it.state = JobState.HELD; it.message = "Waiting for your OK on the phone" }
                 jobs += it
+                lock.notifyAll()
             }
         }
         onChange()
@@ -216,7 +217,8 @@ class PrintQueue(
                     target = printer
                     job = if (target == null || paused) null else jobs.firstOrNull { it.state == JobState.WAITING && !it.incoming }
                     if (job != null) break
-                    lock.wait(5_000)
+                    // Something may have to be dropped after a while. With nothing there, a phone that waits all day can rest.
+                    lock.wait(if (jobs.any { !it.state.finished }) 5_000 else 600_000)
                     expire()
                 }
                 if (!running) return
@@ -295,6 +297,8 @@ class PrintQueue(
             clean = true
             throw e
         } finally {
+            // After an error something may still be on its way, and nobody else may use the cable until it is.
+            out.close()
             // Anything that ended half way: the next job must not be taken for the rest of this one.
             if (out.incomplete || !clean && !job.cancelled) printer.link.reset()
         }
@@ -317,43 +321,43 @@ class PrintQueue(
     private class Guarded(private val page: Page, private val job: Job) : Page(page.width, page.height, page.dpiX, page.dpiY, page.channels) {
         var broken: DocumentException? = null; private set
         override fun read(row: ByteArray) {
-            if (!job.cancelled && broken == null) try { page.read(row) } catch (e: DocumentException) { broken = e }
-            if (job.cancelled || broken != null) row.fill(-1)
+            if (!job.cancelled && broken == null) try { page.read(row); white = page.white } catch (e: DocumentException) { broken = e }
+            if (job.cancelled || broken != null) { row.fill(-1); white = true }
         }
     }
 
-    private inner class LinkStream(private val job: Job, private val link: PrinterLink) : OutputStream() {
-        private val buffer = ByteArray(64 * 1024)
-        private var used = 0
-        var incomplete = false; private set
+    /**
+     * The way to the printer. The page is made a little ahead of it, so a slow phone and a slow cable do not wait for
+     * each other. Not far, because after a cancel the printer still gets this much.
+     */
+    private class LinkStream private constructor(private val ahead: Ahead, private val state: State) : OutputStream() {
+        constructor(job: Job, link: PrinterLink) : this(State(job, link))
+        private constructor(state: State) : this(Ahead(4, "to-printer", state::send), state)
 
-        /** A cancelled job gets a few seconds to end the page properly. A printer without paper may never take it. */
-        private val giveUp = { job.cancelled && System.nanoTime() - job.cancelledAt > GRACE_NS }
-
-        override fun write(b: Int) { if (used == buffer.size) flush(); buffer[used++] = b.toByte() }
-        override fun write(b: ByteArray, off: Int, len: Int) {
-            var at = off; var left = len
-            while (left > 0) {
-                if (used == buffer.size) flush()
-                val n = minOf(left, buffer.size - used)
-                System.arraycopy(b, at, buffer, used, n)
-                used += n; at += n; left -= n
+        private class State(private val job: Job, private val link: PrinterLink) {
+            @Volatile var incomplete = false
+            /** A cancelled job gets a few seconds to end the page properly. A printer without paper may never take it. */
+            private val giveUp = { job.cancelled && System.nanoTime() - job.cancelledAt > GRACE_NS }
+            fun send(b: ByteArray, n: Int) {
+                if (incomplete) return
+                link.write(b, n, giveUp)
+                if (giveUp()) incomplete = true
             }
         }
-        override fun flush() {
-            if (used == 0 || incomplete) { used = 0; return }
-            link.write(buffer, used, giveUp)
-            used = 0
-            if (giveUp()) incomplete = true
-        }
+
+        val incomplete get() = state.incomplete
+        override fun write(b: Int) = ahead.write(b)
+        override fun write(b: ByteArray, off: Int, len: Int) = ahead.write(b, off, len)
+        override fun flush() = ahead.flush()
+        override fun close() = ahead.close()
     }
 
     /** Asks the printer how it is, more often while printing. */
     private fun watchLoop() {
-        var idle = 0
         while (running) {
-            Thread.sleep(800)
-            if (current == null && ++idle % 5 != 0) continue
+            val from = System.nanoTime()
+            synchronized(lock) { if (running) lock.wait(if (printer == null) 600_000L else if (current == null) 4_000L else 800L) }
+            if (System.nanoTime() - from < 200_000_000L) Thread.sleep(200) // Not too often, whatever wakes it.
             val p = printer ?: continue
             val s = try { p.link.status() } catch (e: Exception) { null }
             var changed = s != status

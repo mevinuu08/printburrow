@@ -3,6 +3,7 @@ package phoneprint.driver
 import phoneprint.raster.Media
 import phoneprint.raster.Page
 import phoneprint.raster.Paper
+import phoneprint.raster.isWhite
 import java.io.OutputStream
 
 /**
@@ -13,7 +14,6 @@ import java.io.OutputStream
  * GPL-2.0-or-later). The bytes are the same as that driver's, which EpsonTest checks.
  */
 object EpsonInkjet : Driver {
-    private const val WHITE: Byte = -1
     private const val MARGIN = 42 // Dots at 360 dpi: 3 mm.
 
     /** Epson rounds paper sizes down in places, so the exact numbers of dots come from its table. */
@@ -72,7 +72,7 @@ object EpsonInkjet : Driver {
         val head = byteArrayOf(0x1b, 'd'.code.toByte(), 0, 0, 0, 0, 'd'.code.toByte(), 's'.code.toByte(), 'n'.code.toByte(), 'd'.code.toByte(), 0, 0, 0, 0, 0, 0, 0)
         for (y in 0 until height) {
             page.read(row)
-            if (row.all { it == WHITE }) continue
+            if (page.white || row.isWhite()) continue
             if (rgb !== row) for (x in 0 until width) { val v = row[x]; rgb[x * 3] = v; rgb[x * 3 + 1] = v; rgb[x * 3 + 2] = v }
             val size = pack(rgb, width, packed)
             val n = if (size < 0) rgb.size else size

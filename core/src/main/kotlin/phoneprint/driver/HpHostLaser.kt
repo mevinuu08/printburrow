@@ -74,9 +74,9 @@ abstract class HpHostLaser : Driver {
         val exact = ByteArray((page.width + 7) / 8)
         repeat(page.height) {
             page.read(grey)
-            dither.line(grey, exact)
+            val any = dither.line(grey, exact, page.white)
             System.arraycopy(exact, 0, bits, 0, exact.size)
-            jbig.line(bits)
+            jbig.line(bits, !any)
         }
         picture(o, header, piece, used, first, true)
         endPage(o)

@@ -62,10 +62,13 @@ class HttpServer(
     internal var headerSeconds = 20
     internal var answerSeconds = 40
     internal var bodySeconds = 120
-    private fun within(client: Socket, seconds: Int) { val end = System.nanoTime() + seconds * 1_000_000_000L; deadlines[client] = { System.nanoTime() - end > 0 } }
+    private fun within(client: Socket, seconds: Int) { val end = System.nanoTime() + seconds * 1_000_000_000L; deadlines[client] = { System.nanoTime() - end > 0 }; synchronized(watched) { watched.notifyAll() } }
+    private val watched = Object()
 
     private fun watch(server: ServerSocket) {
         while (!server.isClosed) {
+            // Nobody there: rest until somebody is.
+            synchronized(watched) { if (deadlines.isEmpty() && !server.isClosed) watched.wait(600_000) }
             Thread.sleep(1000)
             for ((client, late) in deadlines) if (late()) { deadlines.remove(client); log("http: ${client.inetAddress} was too slow"); client.closeQuietly() }
         }
@@ -91,6 +94,7 @@ class HttpServer(
     fun stop() {
         socket?.closeQuietly()
         socket = null
+        synchronized(watched) { watched.notifyAll() }
         synchronized(open) { open.toList() }.forEach { it.closeQuietly() }
         pool.shutdown()
     }

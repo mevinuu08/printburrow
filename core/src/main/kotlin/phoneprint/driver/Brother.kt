@@ -46,7 +46,7 @@ object Brother : Driver {
         out.ascii("\u001b*b1030m")
         for (y in 0 until page.height) {
             page.read(grey)
-            val any = dither.line(grey, line)
+            val any = dither.line(grey, line, page.white)
             var encoded: ByteArray
             if (y % LINES_PER_BAND == 0) { flush(); encoded = encode(line, any, null) }
             else {

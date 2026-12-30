@@ -7,7 +7,7 @@ It is free, has no account and no ads, and works only inside your own network.
 
 <p align="center"><img src="docs/screens.png" alt="Four screens of the app: ready to print, printing, out of paper, and settings"></p>
 
-> **Please read this first.** Version 1.0 has never been tried with a real printer or a real phone. It has been tested
+> **Please read this first.** The app has never been tried with a real printer or a real phone. It has been tested
 > on a computer with Android systems and pretend printers, and the pages come out right there. See
 > [what is not tested yet](#what-is-not-tested-yet). If you try it, please [say how it went](https://github.com/mevinuu08/printburrow/issues).
 
